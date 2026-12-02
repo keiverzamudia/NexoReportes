@@ -14,6 +14,7 @@ function createFakePrisma() {
   const snapshotLines: Record<string, unknown>[] = [];
   const syncRuns: Record<string, unknown>[] = [];
   const syncErrors: Record<string, unknown>[] = [];
+  const lifecycleEvents: Record<string, unknown>[] = [];
 
   const upsertMap = (table: Map<string, Record<string, unknown>>) => ({
     upsert: async ({ where, update, create }: { where: { externalCode?: string; externalNumber?: string }; update: Record<string, unknown>; create: Record<string, unknown> }) => {
@@ -57,6 +58,14 @@ function createFakePrisma() {
     tables: { products, customers, orders, warehouses, lines, snapshotLines },
     syncRuns,
     syncErrors,
+    lifecycleEvents,
+    orderLifecycleEvent: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { id: `ev-${lifecycleEvents.length + 1}`, ...data };
+        lifecycleEvents.push(row);
+        return row;
+      },
+    },
     syncRun: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const run = { id: `run-${syncRuns.length + 1}`, startedAt: new Date(), ...data };
@@ -342,5 +351,102 @@ describe('SyncService.run (derivación desde la vista aplanada)', () => {
     expect(run.status).toBe('ERROR');
     expect(prisma.syncErrors.length).toBe(1);
     expect(prisma.tables.products.size).toBe(0); // nada de la fila inválida se persiste
+  });
+
+  // Regresión: la cartera la manda Profit. Un pedido cerrado por la
+  // reconciliación que vuelve a aparecer en la vista con pendiente se reabre,
+  // en vez de quedar oculto para siempre.
+  it('PEDIDOS: un pedido cerrado que vuelve a la vista se reabre', async () => {
+    const prisma = createFakePrisma();
+    prisma.tables.orders.set('1001', {
+      id: 'id-1001',
+      externalNumber: '1001',
+      status: 'NOTA_ENTREGA',
+      isActive: false,
+      closedAt: new Date('2026-12-01'),
+      closedReason: 'NOTA_ENTREGA',
+      billingStatus: 'FACTURADO_ASUMIDO',
+    });
+    const row = {
+      nro_solicitud: 1001,
+      emision: '2026-11-30',
+      entrega: '2026-12-04',
+      co_cli: '508347196',
+      cli_des: 'CLIENTE PRUEBA',
+      pendiente: 1170,
+      uni_venta: 'SAC',
+      co_art: 'ABAPOR73',
+      art_des: 'PRODUCTO',
+      Stock_03: 0,
+      Stock_68: 0,
+      status_cotizacion: '0',
+    };
+    const adapter: ProfitAdapter = {
+      dialect: 'fixtures',
+      authenticateUser: async () => null,
+      listUsers: async () => [],
+      testConnection: async () => ({ connected: true }),
+      listViews: async () => [],
+      describeView: async () => [],
+      selectQuery: async () => [],
+      select: async () => [row],
+    };
+
+    const run = await serviceWith(adapter, prisma).run('PEDIDOS');
+    expect(run.status).toBe('EXITOSA');
+    expect(prisma.tables.orders.get('1001')).toMatchObject({
+      status: 'ABIERTO',
+      isActive: true,
+      closedReason: null,
+      billingStatus: 'PENDIENTE',
+    });
+    expect(prisma.lifecycleEvents).toHaveLength(1);
+    expect(prisma.lifecycleEvents[0]).toMatchObject({
+      fromStatus: 'NOTA_ENTREGA',
+      toStatus: 'ABIERTO',
+      reason: 'REAPERTURA',
+      source: 'SYSTEM',
+    });
+  });
+
+  it('PEDIDOS: una nota parcial conserva el pedido visible sin cambiar su estado', async () => {
+    const prisma = createFakePrisma();
+    prisma.tables.orders.set('1002', {
+      id: 'id-1002',
+      externalNumber: '1002',
+      status: 'NOTA_PARCIAL',
+      isActive: false,
+      closedReason: 'NOTA_PARCIAL',
+      billingStatus: 'PENDIENTE',
+    });
+    const adapter: ProfitAdapter = {
+      dialect: 'fixtures',
+      authenticateUser: async () => null,
+      listUsers: async () => [],
+      testConnection: async () => ({ connected: true }),
+      listViews: async () => [],
+      describeView: async () => [],
+      selectQuery: async () => [],
+      select: async () => [
+        {
+          nro_solicitud: 1002,
+          emision: '2026-11-30',
+          entrega: '2026-12-04',
+          co_cli: '508347196',
+          cli_des: 'CLIENTE PRUEBA',
+          pendiente: 50,
+          uni_venta: 'SAC',
+          co_art: 'ABAPOR73',
+          art_des: 'PRODUCTO',
+          Stock_03: 0,
+          Stock_68: 0,
+          status_cotizacion: '0',
+        },
+      ],
+    };
+
+    await serviceWith(adapter, prisma).run('PEDIDOS');
+    expect(prisma.tables.orders.get('1002')).toMatchObject({ status: 'NOTA_PARCIAL', isActive: true });
+    expect(prisma.lifecycleEvents).toHaveLength(0);
   });
 });

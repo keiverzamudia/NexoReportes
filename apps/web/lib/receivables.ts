@@ -78,15 +78,17 @@ export interface AgingSegment {
 
 export function agingSegments(
   amounts: Partial<Record<ReceivablesBucketKey, number>>,
+  isCollected = false,
 ): AgingSegment[] {
   const total = RECEIVABLES_BUCKETS.reduce((sum, bucket) => sum + (amounts[bucket.key] ?? 0), 0);
   if (total <= 0) return [];
   return RECEIVABLES_BUCKETS.map((bucket) => {
     const amount = Math.max(0, amounts[bucket.key] ?? 0);
+    const isPorVencer = isCollected && bucket.key === 'POR_VENCER';
     return {
       key: bucket.key,
-      short: bucket.short,
-      label: bucket.label,
+      short: isPorVencer ? 'A tiempo' : bucket.short,
+      label: isPorVencer ? 'Cobrado a tiempo' : bucket.label,
       amount: round2(amount),
       pct: round2((amount / total) * 100),
     };
@@ -260,7 +262,7 @@ function emptyBucketAmounts(): Record<ReceivablesBucketKey, number> {
 }
 
 /** Ranking de vendedores a partir de las filas de clientes ya filtradas. */
-export function vendorRows(clients: ReceivablesClientRow[]): VendorBucketRow[] {
+export function vendorRows(clients: ReceivablesClientRow[], isCollected = false): VendorBucketRow[] {
   const map = new Map<string, VendorBucketRow>();
   for (const row of clients) {
     if (row.cartera <= 0 && row.aFavor <= 0) continue;
@@ -296,7 +298,7 @@ export function vendorRows(clients: ReceivablesClientRow[]): VendorBucketRow[] {
         vencido: round2(row.vencido),
         pctVencido: row.cartera > 0 ? round2((row.vencido / row.cartera) * 100) : 0,
         buckets,
-        aging: agingSegments(buckets),
+        aging: agingSegments(buckets, isCollected),
       };
     })
     .sort((a, b) => b.cartera - a.cartera);
@@ -323,6 +325,7 @@ function amountFor(row: ReceivablesDocumentRow, key: ReceivablesBucketKey): numb
 }
 
 export function buildSummaryCsv(report: ReceivablesResponse): string {
+  const isCollected = report.filtros.vista === 'cobrado';
   const header = csvLine([
     'Código',
     'Cliente',
@@ -330,10 +333,10 @@ export function buildSummaryCsv(report: ReceivablesResponse): string {
     'Tipo',
     'Zona',
     'Segmento',
-    'Cartera',
-    'A favor',
-    'Neto',
-    'Por vencer',
+    isCollected ? 'Cobrado año' : 'Cartera',
+    isCollected ? 'Cobrado hoy' : 'A favor',
+    isCollected ? 'Deuda actual' : 'Neto',
+    isCollected ? 'A tiempo' : 'Por vencer',
     '1 a 30',
     '31 a 60',
     '61 a 90',
@@ -341,14 +344,14 @@ export function buildSummaryCsv(report: ReceivablesResponse): string {
     '121 a 150',
     'Más de 150 · 2025+',
     'Más de 150 · ≤ 2024',
-    'Vencido',
-    '% vencido',
-    'Documentos',
-    'Vencidos',
+    isCollected ? 'Cobrado con mora' : 'Vencido',
+    isCollected ? '% con mora' : '% vencido',
+    isCollected ? 'Cobros' : 'Documentos',
+    isCollected ? 'Cobros con mora' : 'Vencidos',
     'Último pago',
     'Días sin pago',
     'Cobrado 90d',
-    'Cobrado 12m',
+    isCollected ? 'Cobrado año' : 'Cobrado 12m',
     '% cobranza a tiempo',
   ]);
   const body = report.clientes.map((row) =>
@@ -385,18 +388,21 @@ export function buildSummaryCsv(report: ReceivablesResponse): string {
 }
 
 export function buildDocumentsCsv(report: ReceivablesResponse): string {
+  const isCollected = report.filtros.vista === 'cobrado';
   const header = csvLine([
     'Cliente',
     'Código',
+    ...(isCollected ? ['Recibo'] : []),
     'Tipo Doc',
     'Nro Doc',
     'Emisión',
     'Vencimiento',
-    'Días',
+    ...(isCollected ? ['Fecha cobro'] : []),
+    isCollected ? 'Días al cobrar' : 'Días',
     'Tramo',
-    'Saldo',
+    isCollected ? 'Monto cobrado' : 'Saldo',
     'Monto original',
-    'Por vencer',
+    isCollected ? 'A tiempo' : 'Por vencer',
     '1 a 30',
     '31 a 60',
     '61 a 90',
@@ -404,19 +410,25 @@ export function buildDocumentsCsv(report: ReceivablesResponse): string {
     '121 a 150',
     'Más de 150 · 2025+',
     'Más de 150 · ≤ 2024',
-    'Vencido',
+    isCollected ? 'Cobrado con mora' : 'Vencido',
     'Vendedor',
   ]);
   const body = report.documentos.map((row) =>
     csvLine([
       row.clienteNombre,
       row.clienteCodigo,
+      ...(isCollected ? [row.nroRecibo ?? ''] : []),
       row.tipoDoc,
       row.nroDoc,
       row.fechaEmision ? formatStatementDate(row.fechaEmision) : '',
       row.fechaVencimiento ? formatStatementDate(row.fechaVencimiento) : '',
+      ...(isCollected ? [row.fechaCobro ? formatStatementDate(row.fechaCobro) : ''] : []),
       row.esCredito ? '' : row.diasVencimiento,
-      row.esCredito ? 'A favor' : bucketMeta(row.tramo ?? 'POR_VENCER').label,
+      row.esCredito
+        ? 'A favor'
+        : isCollected && (row.tramo ?? 'POR_VENCER') === 'POR_VENCER'
+          ? 'A tiempo'
+          : bucketMeta(row.tramo ?? 'POR_VENCER').label,
       row.saldo,
       row.montoOriginal ?? '',
       amountFor(row, 'POR_VENCER'),
@@ -446,6 +458,11 @@ export function downloadCsv(fileName: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
-export function csvFileName(view: 'clientes' | 'documentos', currency: ReceivablesCurrency): string {
-  return `cxc-${view}-${currency.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+export function csvFileName(
+  view: 'clientes' | 'documentos',
+  currency: ReceivablesCurrency,
+  isCollected = false,
+): string {
+  const prefix = isCollected ? 'cxc-cobrado' : 'cxc';
+  return `${prefix}-${view}-${currency.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
 }

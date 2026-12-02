@@ -38,6 +38,7 @@ function rawDoc(overrides: Record<string, unknown> = {}): Record<string, unknown
 
 function adapterWith(options: {
   docs?: Record<string, unknown>[];
+  collectedDocs?: Record<string, unknown>[];
   payments?: Record<string, unknown>[];
   paymentAging?: Record<string, unknown>[];
   failDocs?: boolean;
@@ -52,6 +53,9 @@ function adapterWith(options: {
       if (sql.includes('nexo:receivables_docs')) {
         if (options.failDocs) throw new Error('Profit caído');
         return options.docs ?? [];
+      }
+      if (sql.includes('nexo:receivables_collected_docs')) {
+        return options.collectedDocs ?? [];
       }
       if (sql.includes('nexo:receivables_payments_aging')) {
         if (options.failPaymentAging) throw new Error('Reparto de cobranza caído');
@@ -176,11 +180,11 @@ describe('ReceivablesService', () => {
       adapterWith({ docs, payments, onCall: () => (calls += 1) }),
     );
     await service.report({ moneda: 'USD' });
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
     await service.report({ moneda: 'USD' });
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
     await service.report({ moneda: 'USD', refresh: true });
-    expect(calls).toBe(6);
+    expect(calls).toBe(8);
   });
 
   it('si falla la cobranza la cartera sigue disponible', async () => {

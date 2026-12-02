@@ -330,6 +330,29 @@ const FIXTURE_RECEIVABLES_PAYMENT_AGING: Record<string, unknown>[] = [
   { tramo: 'D61_90', monto_bs: 13200, monto_usd: 15, pagos: 1 },
 ];
 
+function collectedReceivableDoc(
+  input: FixtureReceivableInput & { cob_num: number; cob_offset: number },
+): Record<string, unknown> {
+  const base = receivableDoc(input);
+  return {
+    ...base,
+    cob_num: input.cob_num,
+    fec_cob: receivableDay(input.cob_offset),
+    cobrado_hoy: input.cob_offset === 0 ? 1 : 0,
+  };
+}
+
+const FIXTURE_RECEIVABLES_COLLECTED_DOCS: Record<string, unknown>[] = [
+  collectedReceivableDoc({ ...RECEIVABLE_153, tipo_doc: 'FACT', nro_doc: 50002001, cob_num: 90001, dias: 0, cob_offset: 0, usd: 10 }),
+  collectedReceivableDoc({ ...RECEIVABLE_153, tipo_doc: 'FACT', nro_doc: 50002002, cob_num: 90002, dias: -5, cob_offset: -12, usd: 10 }),
+  collectedReceivableDoc({ ...RECEIVABLE_153, tipo_doc: 'FACT', nro_doc: 50002003, cob_num: 90003, dias: 18, cob_offset: -25, usd: 10 }),
+  collectedReceivableDoc({ ...RECEIVABLE_505, tipo_doc: 'FACT', nro_doc: 50002101, cob_num: 90004, dias: 0, cob_offset: -45, usd: 20 }),
+  collectedReceivableDoc({ ...RECEIVABLE_505, tipo_doc: 'FACT', nro_doc: 50002102, cob_num: 90005, dias: 45, cob_offset: -60, usd: 15 }),
+  collectedReceivableDoc({ ...RECEIVABLE_505, tipo_doc: 'FACT', nro_doc: 50002103, cob_num: 90006, dias: 75, cob_offset: -80, usd: 15 }),
+  collectedReceivableDoc({ ...RECEIVABLE_900, tipo_doc: 'FACT', nro_doc: 50002201, cob_num: 90007, dias: -2, cob_offset: -3, usd: 20 }),
+  collectedReceivableDoc({ ...RECEIVABLE_900, tipo_doc: 'FACT', nro_doc: 50002202, cob_num: 90008, dias: 14, cob_offset: -18, usd: 10 }),
+];
+
 // Forecast mensual de desarrollo (equivalente a `dbo.forecast`).
 // `forecast_mes` viene en la presentación del artículo (sacos para SAC, kg para
 // granel), igual que en Profit; el servicio lo convierte a kg con `uni_relac`.
@@ -1879,6 +1902,9 @@ export class FixturesProfitAdapter implements ProfitAdapter {
     // Cuentas por cobrar: se detecta por el marcador y va antes del bloque
     // genérico de `docum_cc` (la consulta también menciona esa tabla).
     if (lower.includes('nexo:receivables_docs')) return FIXTURE_RECEIVABLES_DOCS.slice(0, limit);
+    if (lower.includes('nexo:receivables_collected_docs')) {
+      return FIXTURE_RECEIVABLES_COLLECTED_DOCS.slice(0, limit);
+    }
     // El marcador de aging contiene el de payments: va primero.
     if (lower.includes('nexo:receivables_payments_aging')) {
       return FIXTURE_RECEIVABLES_PAYMENT_AGING.slice(0, limit);

@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReceivablesCurrency, ReceivablesResponse } from '@nexo/contracts';
+import type { ReceivablesCurrency, ReceivablesResponse, ReceivablesView } from '@nexo/contracts';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -41,11 +41,6 @@ import { ReceivablesDocumentsTable, ReceivablesSummaryTable } from './Receivable
 
 type View = 'clientes' | 'documentos';
 
-const VIEW_OPTIONS: { value: View; label: string }[] = [
-  { value: 'clientes', label: 'Por cliente' },
-  { value: 'documentos', label: 'Detalle de documentos' },
-];
-
 const CURRENCY_OPTIONS: { value: ReceivablesCurrency; label: string }[] = [
   { value: 'USD', label: 'USD' },
   { value: 'BS', label: 'Bs' },
@@ -68,6 +63,8 @@ export function CarteraView({
   onModeChange: (mode: CxcMode) => void;
 }) {
   const greeting = useGreeting();
+  const [carteraView, setCarteraView] = useState<ReceivablesView>('por_cobrar');
+  const isCollected = carteraView === 'cobrado';
   const [view, setView] = useState<View>('clientes');
   const [currency, setCurrency] = useState<ReceivablesCurrency>('USD');
   const [q, setQ] = useState('');
@@ -86,8 +83,17 @@ export function CarteraView({
   const manualRefresh = useRef(false);
   const debouncedQ = useDebounced(q);
 
+  const viewOptions = useMemo<{ value: View; label: string }[]>(
+    () => [
+      { value: 'clientes', label: 'Por cliente' },
+      { value: 'documentos', label: isCollected ? 'Detalle de cobros' : 'Detalle de documentos' },
+    ],
+    [isCollected],
+  );
+
   const params = useMemo(() => {
     const search = new URLSearchParams();
+    if (carteraView === 'cobrado') search.set('vista', 'cobrado');
     search.set('moneda', currency);
     if (debouncedQ.trim()) search.set('q', debouncedQ.trim());
     if (vendor) search.set('vendedor', vendor);
@@ -97,9 +103,9 @@ export function CarteraView({
     if (from) search.set('desde', from);
     if (to) search.set('hasta', to);
     if (onlyOverdue) search.set('soloVencido', 'true');
-    if (includeCredit) search.set('incluirAFavor', 'true');
+    if (!isCollected && includeCredit) search.set('incluirAFavor', 'true');
     return search.toString();
-  }, [currency, debouncedQ, vendor, clientType, zone, docType, from, to, onlyOverdue, includeCredit]);
+  }, [carteraView, isCollected, currency, debouncedQ, vendor, clientType, zone, docType, from, to, onlyOverdue, includeCredit]);
 
   const report = useQuery<ReceivablesResponse>({
     queryKey: ['receivables', params, tick],
@@ -164,9 +170,9 @@ export function CarteraView({
   function exportCsv() {
     if (!data) return;
     if (view === 'clientes') {
-      downloadCsv(csvFileName('clientes', currency), buildSummaryCsv(data));
+      downloadCsv(csvFileName('clientes', currency, isCollected), buildSummaryCsv(data));
     } else {
-      downloadCsv(csvFileName('documentos', currency), buildDocumentsCsv(data));
+      downloadCsv(csvFileName('documentos', currency, isCollected), buildDocumentsCsv(data));
     }
   }
 
@@ -180,10 +186,14 @@ export function CarteraView({
       <AppNav />
       <main className="mx-auto flex w-full max-w-[1680px] flex-col gap-space-lg p-space-lg md:p-space-xl">
         <PageHeader
-          eyebrow="Comercial · Cuentas por cobrar"
+          eyebrow={isCollected ? 'Comercial · Cuentas por cobrar · Cobrado' : 'Comercial · Cuentas por cobrar'}
           icon={HandCoins}
-          title="Cuentas por Cobrar"
-          subtitle="Cartera viva de Profit por cliente, con la matriz completa de vencimiento (1–30, 31–60, 61–90, 91–120, 121–150 y +150 partido en hasta 01/01/2025 y desde esa fecha), saldo a favor, concentración y cobranza de los últimos 12 meses. Cambia a Ventas + cartera para cruzar la venta del año con la deuda."
+          title={isCollected ? 'Cobranza del Año' : 'Cuentas por Cobrar'}
+          subtitle={
+            isCollected
+              ? 'Todo lo cobrado en el año en curso desde Profit por cliente, clasificado por el tramo de antigüedad que tenía cada documento al momento de cobrarse (A tiempo, 1–30, 31–60, 61–90, 91–120, 121–150 y +150), lo cobrado hoy y el ranking por cliente y vendedor.'
+              : 'Cartera viva de Profit por cliente, con la matriz completa de vencimiento (1–30, 31–60, 61–90, 91–120, 121–150 y +150 partido en hasta 01/01/2025 y desde esa fecha), saldo a favor, concentración y cobranza de los últimos 12 meses. Cambia a Ventas + cartera para cruzar la venta del año con la deuda.'
+          }
           greeting={greeting}
           actions={
             <div className="flex flex-wrap items-center gap-space-sm">
@@ -220,7 +230,15 @@ export function CarteraView({
           }
         />
 
-        <CxcModeSwitch mode={mode} onChange={onModeChange} />
+        <CxcModeSwitch
+          mode={mode}
+          onChange={onModeChange}
+          carteraView={carteraView}
+          onCarteraViewChange={(next) => {
+            setCarteraView(next);
+            setExpanded(null);
+          }}
+        />
 
         {errorMessage && !data ? (
           <Card className="flex flex-col items-start gap-space-sm p-space-lg">
@@ -258,7 +276,7 @@ export function CarteraView({
                         setView(value);
                         setExpanded(null);
                       }}
-                      options={VIEW_OPTIONS}
+                      options={viewOptions}
                     />
                     <TextInput
                       className="w-60"
@@ -291,7 +309,7 @@ export function CarteraView({
                         onChange={(event) => setOnlyOverdue(event.target.checked)}
                         className="size-4 accent-primary"
                       />
-                      Solo vencido
+                      {isCollected ? 'Solo con mora' : 'Solo vencido'}
                     </label>
                     <button
                       type="button"
@@ -345,43 +363,86 @@ export function CarteraView({
                       ariaLabel="Filtrar por tipo de documento"
                     />
                     <label className="flex flex-col gap-space-2xs">
-                      <span className="text-label-sm font-semibold uppercase tracking-wide text-outline">Emisión desde</span>
-                      <DateInput className="w-full" value={from} onChange={setFrom} ariaLabel="Fecha de emisión desde" />
+                      <span className="text-label-sm font-semibold uppercase tracking-wide text-outline">
+                        {isCollected ? 'Cobro desde' : 'Emisión desde'}
+                      </span>
+                      <DateInput
+                        className="w-full"
+                        value={from}
+                        onChange={setFrom}
+                        ariaLabel={isCollected ? 'Fecha de cobro desde' : 'Fecha de emisión desde'}
+                      />
                     </label>
                     <label className="flex flex-col gap-space-2xs">
-                      <span className="text-label-sm font-semibold uppercase tracking-wide text-outline">Emisión hasta</span>
-                      <DateInput className="w-full" value={to} onChange={setTo} ariaLabel="Fecha de emisión hasta" />
-                    </label>
-                    <label className="flex items-center gap-space-xs text-label-md font-semibold text-on-surface-variant sm:col-span-2 xl:col-span-5">
-                      <input
-                        type="checkbox"
-                        checked={includeCredit}
-                        onChange={(event) => setIncludeCredit(event.target.checked)}
-                        className="size-4 accent-primary"
+                      <span className="text-label-sm font-semibold uppercase tracking-wide text-outline">
+                        {isCollected ? 'Cobro hasta' : 'Emisión hasta'}
+                      </span>
+                      <DateInput
+                        className="w-full"
+                        value={to}
+                        onChange={setTo}
+                        ariaLabel={isCollected ? 'Fecha de cobro hasta' : 'Fecha de emisión hasta'}
                       />
-                      Incluir adelantos y notas de crédito en la lista de documentos (siempre se muestran en el resumen como «a favor»)
                     </label>
+                    {!isCollected && (
+                      <label className="flex items-center gap-space-xs text-label-md font-semibold text-on-surface-variant sm:col-span-2 xl:col-span-5">
+                        <input
+                          type="checkbox"
+                          checked={includeCredit}
+                          onChange={(event) => setIncludeCredit(event.target.checked)}
+                          className="size-4 accent-primary"
+                        />
+                        Incluir adelantos y notas de crédito en la lista de documentos (siempre se muestran en el resumen como «a favor»)
+                      </label>
+                    )}
                   </div>
                 )}
 
                 <div className="flex flex-wrap items-center gap-space-sm text-label-sm text-on-surface-variant">
-                  <span>
-                    {totals?.clientes ?? 0} cliente(s) con saldo · {totals?.clientesConDeuda ?? 0} con deuda ·{' '}
-                    {totals?.documentos ?? 0} documento(s) débito
-                  </span>
-                  <span aria-hidden>·</span>
-                  <span>{formatCompactMoney(totals?.cartera ?? 0, currency)} bruto</span>
-                  <span aria-hidden>·</span>
-                  <span className="font-semibold text-error">{formatCompactMoney(totals?.vencido ?? 0, currency)} vencido</span>
-                  <span aria-hidden>·</span>
-                  <span>{formatCompactMoney(totals?.cobrado12m ?? 0, currency)} cobrado 12 m</span>
-                  <span aria-hidden>·</span>
-                  <span>{formatPct(totals?.pctCobranzaATiempo ?? null)} a tiempo</span>
+                  {isCollected ? (
+                    <>
+                      <span>
+                        {totals?.clientes ?? 0} cliente(s) con cobros en el año ·{' '}
+                        {totals?.documentos ?? 0} cobro(s) aplicado(s)
+                      </span>
+                      <span aria-hidden>·</span>
+                      <span className="font-semibold text-primary">
+                        {formatCompactMoney(totals?.cartera ?? 0, currency)} cobrado año
+                      </span>
+                      <span aria-hidden>·</span>
+                      <span className="font-semibold text-secondary">
+                        {formatCompactMoney(totals?.aFavor ?? 0, currency)} cobrado hoy
+                      </span>
+                      <span aria-hidden>·</span>
+                      <span>{formatCompactMoney(totals?.porVencer ?? 0, currency)} a tiempo</span>
+                      <span aria-hidden>·</span>
+                      <span className="font-semibold text-error">
+                        {formatCompactMoney(totals?.vencido ?? 0, currency)} con mora
+                      </span>
+                      <span aria-hidden>·</span>
+                      <span>{formatPct(totals?.pctCobranzaATiempo ?? null)} a tiempo</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {totals?.clientes ?? 0} cliente(s) con saldo · {totals?.clientesConDeuda ?? 0} con deuda ·{' '}
+                        {totals?.documentos ?? 0} documento(s) débito
+                      </span>
+                      <span aria-hidden>·</span>
+                      <span>{formatCompactMoney(totals?.cartera ?? 0, currency)} bruto</span>
+                      <span aria-hidden>·</span>
+                      <span className="font-semibold text-error">{formatCompactMoney(totals?.vencido ?? 0, currency)} vencido</span>
+                      <span aria-hidden>·</span>
+                      <span>{formatCompactMoney(totals?.cobrado12m ?? 0, currency)} cobrado 12 m</span>
+                      <span aria-hidden>·</span>
+                      <span>{formatPct(totals?.pctCobranzaATiempo ?? null)} a tiempo</span>
+                    </>
+                  )}
                   <span aria-hidden>·</span>
                   <span>Corte {statementUpdatedAt(data.asOf)}</span>
                   {hasFilters && <Badge tone="primary">Filtros activos</Badge>}
                   {report.error && <Badge tone="danger">No se pudo actualizar</Badge>}
-                  {currency === 'USD' && data.risk.clientesSobreLimite > 0 && (
+                  {!isCollected && currency === 'USD' && data.risk.clientesSobreLimite > 0 && (
                     <Badge tone="warning">{data.risk.clientesSobreLimite} sobre límite</Badge>
                   )}
                   {data.quality.truncado && <Badge tone="warning">Cifras recortadas</Badge>}
@@ -410,8 +471,9 @@ export function CarteraView({
 
               <div className="flex flex-wrap items-center justify-between gap-space-sm border-t border-outline-variant/25 px-space-md py-space-sm text-label-sm text-on-surface-variant">
                 <span>
-                  Haz clic en un cliente o pulsa «Documentos» para ver sus filas. Desliza la tabla para ver todos
-                  los tramos y la cobranza. Los importes en USD usan la tasa de cada documento.
+                  {isCollected
+                    ? 'Haz clic en un cliente o pulsa «Cobros» para desplegar todos sus documentos cobrados este año. Los importes en USD usan la tasa del recibo.'
+                    : 'Haz clic en un cliente o pulsa «Documentos» para ver sus filas. Desliza la tabla para ver todos los tramos y la cobranza. Los importes en USD usan la tasa de cada documento.'}
                 </span>
                 <button
                   type="button"
@@ -440,26 +502,53 @@ export function CarteraView({
             />
 
             <div className="grid gap-space-md sm:grid-cols-2 xl:grid-cols-4">
-              <MethodCard
-                icon={Wallet}
-                title="Qué suma la cartera"
-                text="Solo documentos débito (FACT, N/DB, AJPM y GIRO). Los adelantos y notas de crédito se restan como saldo a favor; no inflan la mora."
-              />
-              <MethodCard
-                icon={CalendarClock}
-                title="El vencimiento se mide contra hoy"
-                text="Cada documento cae en un solo tramo. «Por vencer» incluye los que vencen hoy; a partir del día siguiente empieza la mora de 1–30."
-              />
-              <MethodCard
-                icon={HandCoins}
-                title="La tasa es la del documento"
-                text="En USD se usa la tasa con la que nació cada factura, igual que el estado de cuenta de Clientes. En Bs se muestra el saldo nativo."
-              />
-              <MethodCard
-                icon={CalendarCheck}
-                title="Cobranza de 12 meses"
-                text="El cobrado y el % a tiempo usan los abonos aplicados a facturas en los últimos 12 meses. Se ponderan por monto: un abono grande pesa más que uno pequeño."
-              />
+              {isCollected ? (
+                <>
+                  <MethodCard
+                    icon={Wallet}
+                    title="Qué suma lo cobrado"
+                    text="Todos los abonos del año en curso aplicados a documentos débito (FACT, N/DB, AJPM y GIRO) desde dbo.cobros y dbo.reng_cob."
+                  />
+                  <MethodCard
+                    icon={CalendarClock}
+                    title="Tramos por atraso al cobrar"
+                    text="Cada cobro cae en el tramo de días que tenía el documento al momento de pagarse (Fecha de cobro − Fecha de vencimiento)."
+                  />
+                  <MethodCard
+                    icon={HandCoins}
+                    title="Cobrado hoy y tasa"
+                    text="Se destaca lo cobrado en la fecha actual. En USD cada aplicación se convierte con la tasa registrada en el recibo."
+                  />
+                  <MethodCard
+                    icon={CalendarCheck}
+                    title="Clientes del año"
+                    text="Incluye todos los clientes que registraron cobros en el año aunque hoy tengan saldo cero, mostrando también su deuda actual."
+                  />
+                </>
+              ) : (
+                <>
+                  <MethodCard
+                    icon={Wallet}
+                    title="Qué suma la cartera"
+                    text="Solo documentos débito (FACT, N/DB, AJPM y GIRO). Los adelantos y notas de crédito se restan como saldo a favor; no inflan la mora."
+                  />
+                  <MethodCard
+                    icon={CalendarClock}
+                    title="El vencimiento se mide contra hoy"
+                    text="Cada documento cae en un solo tramo. «Por vencer» incluye los que vencen hoy; a partir del día siguiente empieza la mora de 1–30."
+                  />
+                  <MethodCard
+                    icon={HandCoins}
+                    title="La tasa es la del documento"
+                    text="En USD se usa la tasa con la que nació cada factura, igual que el estado de cuenta de Clientes. En Bs se muestra el saldo nativo."
+                  />
+                  <MethodCard
+                    icon={CalendarCheck}
+                    title="Cobranza de 12 meses"
+                    text="El cobrado y el % a tiempo usan los abonos aplicados a facturas en los últimos 12 meses. Se ponderan por monto: un abono grande pesa más que uno pequeño."
+                  />
+                </>
+              )}
             </div>
           </>
         )}

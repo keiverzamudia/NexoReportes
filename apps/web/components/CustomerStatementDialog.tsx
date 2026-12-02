@@ -3,10 +3,15 @@
 // ============================================================
 // Estado de cuenta de un cliente (cartera de Profit).
 //
-// Se abre desde la fila del cliente en Clientes. La consulta va al API en
-// vivo (solo lectura) y reproduce la pantalla «Consulta Clientes» de Profit:
-// documentos pendientes, fecha de vencimiento, días vencidos, saldo y monto
-// neto, con los filtros de documentos pendientes y otra moneda.
+// `CustomerStatementPanel` es el contenido reutilizable: se monta dentro de
+// la ventana dedicada (`CustomerStatementDialog`, abierta desde la fila del
+// cliente en Clientes) y también como pestaña «Cuenta» de la Ficha 360, para
+// revisar la cartera sin salir de la ficha.
+//
+// La consulta va al API en vivo (solo lectura) y reproduce la pantalla
+// «Consulta Clientes» de Profit: documentos pendientes, fecha de vencimiento,
+// días vencidos, saldo y monto neto, con los filtros de documentos pendientes
+// y otra moneda.
 //
 // El saldo de la tabla viaja con signo desde el API y se muestra con signo:
 // los débitos (FACT, N/DB, AJPM, GIRO) suman y los créditos (ADEL, N/CR)
@@ -48,53 +53,34 @@ import {
 import type { Column } from './ui';
 import { Badge, DataTable, EmptyState, Select, Skeleton, cx } from './ui';
 
-export function CustomerStatementDialog({
-  open,
+/** Cartera del cliente lista para incrustar: tarjetas, filtros y documentos. */
+export function CustomerStatementPanel({
   customer,
-  onClose,
+  className,
 }: {
-  open: boolean;
-  customer: Customer | null;
-  onClose: () => void;
+  customer: Customer;
+  className?: string;
 }) {
-  const closeRef = useRef<HTMLButtonElement>(null);
   const [incluirSaldados, setIncluirSaldados] = useState(false);
   const [otraMoneda, setOtraMoneda] = useState(true);
   const [moneda, setMoneda] = useState<CustomerStatementCurrency>('USD');
 
   useEffect(() => {
-    if (!open) return;
     setIncluirSaldados(false);
     setOtraMoneda(true);
     setMoneda('USD');
-  }, [open, customer?.id]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', onKeyDown);
-    closeRef.current?.focus();
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open, onClose]);
+  }, [customer.id]);
 
   const { data, error, isPending, isFetching, refetch } = useQuery<CustomerStatement>({
-    queryKey: ['customer-statement', customer?.externalCode, incluirSaldados, moneda],
+    queryKey: ['customer-statement', customer.externalCode, incluirSaldados, moneda],
     queryFn: () => {
       const params = new URLSearchParams();
       if (incluirSaldados) params.set('incluirSaldados', 'true');
       params.set('moneda', moneda);
       return apiFetch<CustomerStatement>(
-        `/customers/${encodeURIComponent(customer!.externalCode)}/statement?${params.toString()}`,
+        `/customers/${encodeURIComponent(customer.externalCode)}/statement?${params.toString()}`,
       );
     },
-    enabled: open && customer !== null,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -106,11 +92,6 @@ export function CustomerStatementDialog({
   // Crédito disponible = límite del cliente (`mont_cre`) − saldo pendiente.
   // Un saldo a favor (negativo) aumenta el disponible.
   const creditoDisponible = limiteCredito !== null && totals ? limiteCredito - totals.saldo : null;
-  const displayName = data?.customer.name ?? customer?.name ?? '—';
-  const displayCode = data?.customer.code ?? customer?.externalCode ?? '—';
-  const displayMeta = [data?.customer.customerType ?? customer?.customerType, data?.customer.vendor ?? customer?.vendor]
-    .filter((value): value is string => Boolean(value))
-    .join(' · ');
 
   const columns = useMemo<Column<CustomerStatementRow>[]>(() => {
     const moneyHeader = currency === 'USD' ? '$' : 'Bs';
@@ -190,14 +171,260 @@ export function CustomerStatementDialog({
     ];
   }, [currency]);
 
-  if (!open || !customer) return null;
-
   const message =
     error instanceof AuthRequiredError
-      ? 'Tu sesión expiró. Cierra el modal y vuelve a iniciar sesión.'
+      ? 'Tu sesión expiró. Vuelve a iniciar sesión y abre la cartera otra vez.'
       : error instanceof Error
         ? error.message
         : 'No se pudo consultar la cartera del cliente.';
+
+  return (
+    <div className={cx('flex flex-col gap-space-md', className)}>
+      {data && totals ? (
+        <section aria-label="Resumen de la cartera" className="grid gap-space-sm sm:grid-cols-2 xl:grid-cols-4">
+          <div className="flex flex-col gap-space-2xs rounded-xl bg-primary-container p-space-md text-on-primary shadow-soft">
+            <div className="flex items-center justify-between gap-space-sm">
+              <span className="text-label-sm font-semibold uppercase tracking-[0.14em] text-on-primary/70">
+                Saldo cliente
+              </span>
+              <Wallet aria-hidden className="size-4 text-secondary-container" />
+            </div>
+            <span className="text-headline-lg font-extrabold tabular-nums text-on-primary">
+              {formatStatementMoney(totals.saldo, currency)}
+            </span>
+            <span className="text-label-sm normal-case text-on-primary/70">{statementBalanceLabel(totals.saldo)}</span>
+          </div>
+
+          <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
+            <div className="flex items-center justify-between gap-space-sm">
+              <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">Vencido</span>
+              <CircleDollarSign aria-hidden className={cx('size-4', totals.saldoVencido > 0 ? 'text-error' : 'text-outline')} />
+            </div>
+            <p className={cx('mt-space-2xs text-title-md font-bold tabular-nums', totals.saldoVencido > 0 ? 'text-error' : 'text-on-surface')}>
+              {formatStatementMoney(totals.saldoVencido, currency)}
+            </p>
+            <p className="text-label-sm normal-case text-on-surface-variant">
+              {totals.vencidos} documento{totals.vencidos === 1 ? '' : 's'} vencido{totals.vencidos === 1 ? '' : 's'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
+            <div className="flex items-center justify-between gap-space-sm">
+              <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">Documentos</span>
+              <ListChecks aria-hidden className="size-4 text-primary-container" />
+            </div>
+            <p className="mt-space-2xs text-title-md font-bold tabular-nums text-primary">{totals.documentos}</p>
+            <p className="flex items-center gap-space-2xs text-label-sm normal-case text-on-surface-variant">
+              <CalendarClock aria-hidden className="size-3.5" />
+              {totals.proximoVencimiento ? `Próximo: ${formatStatementDate(totals.proximoVencimiento)}` : 'Sin vencimientos próximos'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
+            <div className="flex items-center justify-between gap-space-sm">
+              <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">
+                Límite de crédito
+              </span>
+              <CreditCard
+                aria-hidden
+                className={cx(
+                  'size-4',
+                  creditoDisponible !== null && creditoDisponible < 0 ? 'text-error' : 'text-primary-container',
+                )}
+              />
+            </div>
+            <p className="mt-space-2xs text-title-md font-bold tabular-nums text-primary">
+              {limiteCredito === null ? '—' : formatStatementMoney(limiteCredito, currency)}
+            </p>
+            <p
+              className={cx(
+                'text-label-sm normal-case',
+                creditoDisponible !== null && creditoDisponible < 0
+                  ? 'font-semibold text-error'
+                  : 'text-on-surface-variant',
+              )}
+            >
+              {creditoDisponible === null
+                ? 'Sin dato en Profit'
+                : `Disponible: ${formatStatementMoney(creditoDisponible, currency)}`}
+            </p>
+          </div>
+        </section>
+      ) : !error ? (
+        <div className="grid gap-space-sm sm:grid-cols-2 xl:grid-cols-4" aria-hidden>
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
+        </div>
+      ) : null}
+
+      <div className="flex flex-col gap-space-sm rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-space-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-space-md">
+          <label className="flex cursor-pointer items-center gap-space-xs text-label-md font-semibold normal-case text-on-surface">
+            <input
+              type="checkbox"
+              checked={!incluirSaldados}
+              onChange={(event) => setIncluirSaldados(!event.target.checked)}
+              className="size-4 rounded border-outline-variant accent-primary-container"
+            />
+            Documentos pendientes
+          </label>
+
+          <div className="flex flex-wrap items-center gap-space-xs">
+            <label className="flex cursor-pointer items-center gap-space-xs text-label-md font-semibold normal-case text-on-surface">
+              <input
+                type="checkbox"
+                checked={otraMoneda}
+                onChange={(event) => {
+                  setOtraMoneda(event.target.checked);
+                  setMoneda(event.target.checked ? 'USD' : 'BS');
+                }}
+                className="size-4 rounded border-outline-variant accent-primary-container"
+              />
+              Otra moneda
+            </label>
+            <Select
+              value={moneda}
+              onChange={(value) => setMoneda(value as CustomerStatementCurrency)}
+              ariaLabel="Moneda del estado de cuenta"
+              disabled={!otraMoneda}
+              options={[
+                { value: 'USD', label: 'USD · Dólares americanos' },
+                { value: 'BS', label: 'Bs · Bolívares' },
+              ]}
+              className="w-full sm:w-52"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-space-xs sm:justify-end">
+          <Badge
+            tone={data?.source === 'fixtures' ? 'warning' : data ? 'success' : error ? 'danger' : 'muted'}
+            dot
+          >
+            {data?.source === 'fixtures'
+              ? 'Datos de desarrollo'
+              : data
+                ? 'Profit en vivo'
+                : error
+                  ? 'Sin conexión'
+                  : 'Consultando'}
+          </Badge>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            aria-label="Actualizar estado de cuenta"
+            title="Actualizar estado de cuenta"
+            className="grid size-9 shrink-0 place-items-center rounded-full border border-outline-variant/50 text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-primary"
+          >
+            <RefreshCw aria-hidden className={cx('size-4', isFetching && 'animate-spin')} />
+          </button>
+        </div>
+      </div>
+
+      {error && !data && (
+        <div className="flex flex-col items-center gap-space-sm rounded-xl border border-critical/40 bg-critical-container/30 p-space-lg text-center">
+          <AlertTriangle aria-hidden className="size-6 text-error" />
+          <p className="font-semibold text-title-md text-on-surface">No se pudo consultar la cartera</p>
+          <p className="max-w-md text-body-md text-on-surface-variant">{message}</p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-space-xs flex h-9 items-center gap-space-xs rounded-pill bg-primary-container px-space-lg font-semibold text-label-md text-on-primary shadow-soft transition-all hover:-translate-y-0.5 hover:bg-primary"
+          >
+            <RefreshCw aria-hidden className="size-4" /> Reintentar
+          </button>
+        </div>
+      )}
+
+      {error && data && (
+        <p role="alert" className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
+          <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+          No se pudo actualizar: {message}
+        </p>
+      )}
+
+      {!error || data ? (
+        <>
+          <p className="text-label-sm normal-case text-on-surface-variant">
+            {incluirSaldados ? 'Incluye documentos saldados.' : 'Solo documentos con saldo pendiente.'}{' '}
+            Los adelantos y notas de crédito se muestran en negativo y se descuentan del saldo cliente. Ordena por
+            «Días Venc.» para priorizar cobranza.
+          </p>
+
+          {data?.truncated && (
+            <p className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
+              <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+              Se muestran los {totals?.documentos ?? 1000} documentos más recientes. Activa «Documentos pendientes»
+              para acotar la lista a los que tienen saldo.
+            </p>
+          )}
+
+          <div className="overflow-hidden rounded-xl border border-outline-variant/35 bg-surface-container-lowest">
+            <DataTable
+              columns={columns}
+              rows={rows}
+              rowKey={(row) => `${row.tipoDoc}-${row.nroDoc}`}
+              loading={isPending}
+              defaultSortKey="fecha"
+              maxHeightClass="md:max-h-[min(46vh,520px)]"
+              empty={
+                <EmptyState
+                  icon={incluirSaldados ? Inbox : CheckCircle2}
+                  title={incluirSaldados ? 'Sin documentos en el historial' : 'Sin documentos pendientes'}
+                  description={
+                    incluirSaldados
+                      ? 'Este cliente no tiene documentos registrados en Profit.'
+                      : 'Este cliente no tiene deudas abiertas en Profit. Si esperas ver un documento saldado, desactiva «Documentos pendientes».'
+                  }
+                />
+              }
+            />
+          </div>
+
+          <p className="text-label-sm normal-case text-on-surface-variant">
+            {data
+              ? `${totals?.documentos ?? 0} documento(s) · ${totals?.vencidos ?? 0} vencido(s) · ${statementUpdatedAt(data.asOf)}`
+              : 'Consultando cartera…'}
+          </p>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function CustomerStatementDialog({
+  open,
+  customer,
+  onClose,
+}: {
+  open: boolean;
+  customer: Customer | null;
+  onClose: () => void;
+}) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    closeRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
+  if (!open || !customer) return null;
+
+  const displayMeta = [customer.customerType, customer.vendor]
+    .filter((value): value is string => Boolean(value))
+    .join(' · ');
 
   return (
     <div
@@ -229,9 +456,9 @@ export function CustomerStatementDialog({
               </h2>
               <p
                 className="truncate text-label-md normal-case text-on-surface-variant"
-                title={[displayName, displayCode, displayMeta].filter(Boolean).join(' · ')}
+                title={[customer.name, customer.externalCode, displayMeta].filter(Boolean).join(' · ')}
               >
-                {displayName} · {displayCode}
+                {customer.name} · {customer.externalCode}
                 {displayMeta ? ` · ${displayMeta}` : ''}
               </p>
             </div>
@@ -248,237 +475,17 @@ export function CustomerStatementDialog({
         </header>
 
         <div className="flex-1 overflow-y-auto p-space-md sm:p-space-lg">
-          <div className="flex flex-col gap-space-md">
-            {data && totals ? (
-              <section aria-label="Resumen de la cartera" className="grid gap-space-sm sm:grid-cols-2 xl:grid-cols-4">
-                <div className="flex flex-col gap-space-2xs rounded-xl bg-primary-container p-space-md text-on-primary shadow-soft">
-                  <div className="flex items-center justify-between gap-space-sm">
-                    <span className="text-label-sm font-semibold uppercase tracking-[0.14em] text-on-primary/70">
-                      Saldo cliente
-                    </span>
-                    <Wallet aria-hidden className="size-4 text-secondary-container" />
-                  </div>
-                  <span className="text-headline-lg font-extrabold tabular-nums text-on-primary">
-                    {formatStatementMoney(totals.saldo, currency)}
-                  </span>
-                  <span className="text-label-sm normal-case text-on-primary/70">{statementBalanceLabel(totals.saldo)}</span>
-                </div>
-
-                <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
-                  <div className="flex items-center justify-between gap-space-sm">
-                    <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">Vencido</span>
-                    <CircleDollarSign aria-hidden className={cx('size-4', totals.saldoVencido > 0 ? 'text-error' : 'text-outline')} />
-                  </div>
-                  <p className={cx('mt-space-2xs text-title-md font-bold tabular-nums', totals.saldoVencido > 0 ? 'text-error' : 'text-on-surface')}>
-                    {formatStatementMoney(totals.saldoVencido, currency)}
-                  </p>
-                  <p className="text-label-sm normal-case text-on-surface-variant">
-                    {totals.vencidos} documento{totals.vencidos === 1 ? '' : 's'} vencido{totals.vencidos === 1 ? '' : 's'}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
-                  <div className="flex items-center justify-between gap-space-sm">
-                    <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">Documentos</span>
-                    <ListChecks aria-hidden className="size-4 text-primary-container" />
-                  </div>
-                  <p className="mt-space-2xs text-title-md font-bold tabular-nums text-primary">{totals.documentos}</p>
-                  <p className="flex items-center gap-space-2xs text-label-sm normal-case text-on-surface-variant">
-                    <CalendarClock aria-hidden className="size-3.5" />
-                    {totals.proximoVencimiento ? `Próximo: ${formatStatementDate(totals.proximoVencimiento)}` : 'Sin vencimientos próximos'}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
-                  <div className="flex items-center justify-between gap-space-sm">
-                    <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">
-                      Límite de crédito
-                    </span>
-                    <CreditCard
-                      aria-hidden
-                      className={cx(
-                        'size-4',
-                        creditoDisponible !== null && creditoDisponible < 0 ? 'text-error' : 'text-primary-container',
-                      )}
-                    />
-                  </div>
-                  <p className="mt-space-2xs text-title-md font-bold tabular-nums text-primary">
-                    {limiteCredito === null ? '—' : formatStatementMoney(limiteCredito, currency)}
-                  </p>
-                  <p
-                    className={cx(
-                      'text-label-sm normal-case',
-                      creditoDisponible !== null && creditoDisponible < 0
-                        ? 'font-semibold text-error'
-                        : 'text-on-surface-variant',
-                    )}
-                  >
-                    {creditoDisponible === null
-                      ? 'Sin dato en Profit'
-                      : `Disponible: ${formatStatementMoney(creditoDisponible, currency)}`}
-                  </p>
-                </div>
-              </section>
-            ) : !error ? (
-              <div className="grid gap-space-sm sm:grid-cols-2 xl:grid-cols-4" aria-hidden>
-                <Skeleton className="h-28 rounded-xl" />
-                <Skeleton className="h-28 rounded-xl" />
-                <Skeleton className="h-28 rounded-xl" />
-                <Skeleton className="h-28 rounded-xl" />
-              </div>
-            ) : null}
-
-            <div className="flex flex-col gap-space-sm rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-space-sm sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-space-md">
-                <label className="flex cursor-pointer items-center gap-space-xs text-label-md font-semibold normal-case text-on-surface">
-                  <input
-                    type="checkbox"
-                    checked={!incluirSaldados}
-                    onChange={(event) => setIncluirSaldados(!event.target.checked)}
-                    className="size-4 rounded border-outline-variant accent-primary-container"
-                  />
-                  Documentos pendientes
-                </label>
-
-                <div className="flex flex-wrap items-center gap-space-xs">
-                  <label className="flex cursor-pointer items-center gap-space-xs text-label-md font-semibold normal-case text-on-surface">
-                    <input
-                      type="checkbox"
-                      checked={otraMoneda}
-                      onChange={(event) => {
-                        setOtraMoneda(event.target.checked);
-                        setMoneda(event.target.checked ? 'USD' : 'BS');
-                      }}
-                      className="size-4 rounded border-outline-variant accent-primary-container"
-                    />
-                    Otra moneda
-                  </label>
-                  <Select
-                    value={moneda}
-                    onChange={(value) => setMoneda(value as CustomerStatementCurrency)}
-                    ariaLabel="Moneda del estado de cuenta"
-                    disabled={!otraMoneda}
-                    options={[
-                      { value: 'USD', label: 'USD · Dólares americanos' },
-                      { value: 'BS', label: 'Bs · Bolívares' },
-                    ]}
-                    className="w-full sm:w-52"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-space-xs sm:justify-end">
-                <Badge
-                  tone={data?.source === 'fixtures' ? 'warning' : data ? 'success' : error ? 'danger' : 'muted'}
-                  dot
-                >
-                  {data?.source === 'fixtures'
-                    ? 'Datos de desarrollo'
-                    : data
-                      ? 'Profit en vivo'
-                      : error
-                        ? 'Sin conexión'
-                        : 'Consultando'}
-                </Badge>
-                <button
-                  type="button"
-                  onClick={() => void refetch()}
-                  aria-label="Actualizar estado de cuenta"
-                  title="Actualizar estado de cuenta"
-                  className="grid size-9 shrink-0 place-items-center rounded-full border border-outline-variant/50 text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-primary"
-                >
-                  <RefreshCw aria-hidden className={cx('size-4', isFetching && 'animate-spin')} />
-                </button>
-              </div>
-            </div>
-
-            {error && !data && (
-              <div className="flex flex-col items-center gap-space-sm rounded-xl border border-critical/40 bg-critical-container/30 p-space-lg text-center">
-                <AlertTriangle aria-hidden className="size-6 text-error" />
-                <p className="font-semibold text-title-md text-on-surface">No se pudo consultar la cartera</p>
-                <p className="max-w-md text-body-md text-on-surface-variant">{message}</p>
-                <button
-                  type="button"
-                  onClick={() => void refetch()}
-                  className="mt-space-xs flex h-9 items-center gap-space-xs rounded-pill bg-primary-container px-space-lg font-semibold text-label-md text-on-primary shadow-soft transition-all hover:-translate-y-0.5 hover:bg-primary"
-                >
-                  <RefreshCw aria-hidden className="size-4" /> Reintentar
-                </button>
-              </div>
-            )}
-
-            {error && data && (
-              <p role="alert" className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
-                <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-                No se pudo actualizar: {message}
-              </p>
-            )}
-
-            {!error || data ? (
-              <>
-                <p className="text-label-sm normal-case text-on-surface-variant">
-                  {incluirSaldados ? 'Incluye documentos saldados.' : 'Solo documentos con saldo pendiente.'}{' '}
-                  Los adelantos y notas de crédito se muestran en negativo y se descuentan del saldo cliente. Ordena
-                  por «Días Venc.» para priorizar cobranza.
-                </p>
-
-                {data?.truncated && (
-                  <p className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
-                    <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-                    Se muestran los {totals?.documentos ?? 1000} documentos más recientes. Activa «Documentos
-                    pendientes» para acotar la lista a los que tienen saldo.
-                  </p>
-                )}
-
-                <div className="overflow-hidden rounded-xl border border-outline-variant/35 bg-surface-container-lowest">
-                  <DataTable
-                    columns={columns}
-                    rows={rows}
-                    rowKey={(row) => `${row.tipoDoc}-${row.nroDoc}`}
-                    loading={isPending}
-                    defaultSortKey="fecha"
-                    maxHeightClass="md:max-h-[min(46vh,520px)]"
-                    empty={
-                      <EmptyState
-                        icon={incluirSaldados ? Inbox : CheckCircle2}
-                        title={incluirSaldados ? 'Sin documentos en el historial' : 'Sin documentos pendientes'}
-                        description={
-                          incluirSaldados
-                            ? 'Este cliente no tiene documentos registrados en Profit.'
-                            : 'Este cliente no tiene deudas abiertas en Profit. Si esperas ver un documento saldado, desactiva «Documentos pendientes».'
-                        }
-                      />
-                    }
-                  />
-                </div>
-              </>
-            ) : null}
-          </div>
+          <CustomerStatementPanel customer={customer} />
         </div>
 
-        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-space-sm border-t border-outline-variant/30 bg-surface-container-low/40 px-space-md py-space-sm sm:px-space-lg">
-          <div className="flex flex-col">
-            <span className="text-label-sm font-semibold uppercase tracking-wider text-outline">Saldo cliente</span>
-            <span className={cx('text-title-md font-bold tabular-nums', (totals?.saldo ?? 0) < 0 ? 'text-secondary' : 'text-primary')}>
-              {totals ? formatStatementMoney(totals.saldo, currency) : '—'}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-space-sm">
-            <span className="text-label-sm normal-case text-on-surface-variant">
-              {data
-                ? `${totals?.documentos ?? 0} documento(s) · ${totals?.vencidos ?? 0} vencido(s) · ${statementUpdatedAt(data.asOf)}`
-                : error
-                  ? 'No se pudo consultar'
-                  : 'Consultando cartera…'}
-            </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-9 rounded-pill border border-outline-variant/50 px-space-md font-semibold text-label-md text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-primary"
-            >
-              Cerrar
-            </button>
-          </div>
+        <footer className="flex shrink-0 items-center justify-end border-t border-outline-variant/30 bg-surface-container-low/40 px-space-md py-space-sm sm:px-space-lg">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 rounded-pill border border-outline-variant/50 px-space-md font-semibold text-label-md text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-primary"
+          >
+            Cerrar
+          </button>
         </footer>
       </div>
     </div>

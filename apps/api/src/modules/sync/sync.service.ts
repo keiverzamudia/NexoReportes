@@ -671,7 +671,56 @@ export class SyncService {
         lastSyncedAt: now,
       };
       if (existing && terminal.includes(existing.status)) {
-        await this.prisma.salesOrder.update({ where: { externalNumber }, data: metadata });
+        // Un pedido cerrado que vuelve a la vista de Profit está pendiente otra
+        // vez (nota anulada, solicitud reabierta, número reutilizado). La vista
+        // manda para la cartera: se reactiva. La nota parcial se conserva como
+        // clasificación porque su saldo sigue pendiente.
+        const partial = existing.status === 'NOTA_PARCIAL';
+        const previousStatus = existing.status;
+        await this.prisma.salesOrder.update({
+          where: { externalNumber },
+          data: partial
+            ? { ...metadata, isActive: true, removedAt: null }
+            : {
+                ...metadata,
+                status: 'ABIERTO',
+                isActive: true,
+                removedAt: null,
+                closedAt: null,
+                closedReason: null,
+                billingStatus: 'PENDIENTE',
+                reviewReason: null,
+              },
+        });
+        if (!partial) {
+          await this.prisma.orderLifecycleEvent
+            .create({
+              data: {
+                orderId: existing.id,
+                orderNumber: externalNumber,
+                customerCode: line.coCli,
+                customerName: line.cliDes,
+                fromStatus: previousStatus,
+                toStatus: 'ABIERTO',
+                reason: 'REAPERTURA',
+                source: 'SYSTEM',
+                evidence: JSON.stringify({
+                  previousStatus,
+                  pending: line.pendiente,
+                  detectedAt: now.toISOString(),
+                }),
+                detectedAt: now,
+              },
+            })
+            // El evento es auditoría: si falla, no debe tumbar la sincronización.
+            .catch((error: unknown) => {
+              this.logger.warn(
+                `No se pudo registrar la reapertura del pedido ${externalNumber}: ${
+                  error instanceof Error ? error.message : 'Error desconocido'
+                }`,
+              );
+            });
+        }
       } else {
         await this.prisma.salesOrder.upsert({
           where: { externalNumber },

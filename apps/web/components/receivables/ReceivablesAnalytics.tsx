@@ -41,6 +41,7 @@ export function ReceivablesPulse({
   report: ReceivablesResponse;
   currency: ReceivablesCurrency;
 }) {
+  const isCollected = report.filtros.vista === 'cobrado';
   const totals = report.totals;
   const onTimeTone: 'success' | 'warning' | 'danger' | 'muted' =
     totals.pctCobranzaATiempo === null
@@ -50,8 +51,17 @@ export function ReceivablesPulse({
         : totals.pctCobranzaATiempo >= 60
           ? 'warning'
           : 'danger';
+  const displayBuckets = useMemo(
+    () =>
+      report.buckets.map((bucket) =>
+        isCollected && bucket.key === 'POR_VENCER'
+          ? { ...bucket, short: 'A tiempo', label: 'Cobrado a tiempo o antes de vencer' }
+          : bucket,
+      ),
+    [report.buckets, isCollected],
+  );
   const agingOption = useMemo(() => {
-    const axis = report.buckets.map((bucket) => bucket.short);
+    const axis = displayBuckets.map((bucket) => bucket.short);
     return {
       animationDuration: 450,
       grid: { left: 4, right: 10, top: 30, bottom: 4, containLabel: true },
@@ -61,12 +71,12 @@ export function ReceivablesPulse({
         appendToBody: true,
         formatter: (params: unknown) => {
           const list = params as Array<{ dataIndex: number }>;
-          const bucket = report.buckets[list[0]?.dataIndex ?? 0];
+          const bucket = displayBuckets[list[0]?.dataIndex ?? 0];
           if (!bucket) return '';
           return `<strong>${bucket.label}</strong><br/>${formatReceivablesMoney(
             bucket.amount,
             currency,
-          )}<br/>${bucket.documentos} documento(s) · ${formatPct(bucket.pct)}`;
+          )}<br/>${bucket.documentos} ${isCollected ? 'cobro(s)' : 'documento(s)'} · ${formatPct(bucket.pct)}`;
         },
       },
       xAxis: {
@@ -89,7 +99,7 @@ export function ReceivablesPulse({
         {
           type: 'bar',
           barMaxWidth: 44,
-          data: report.buckets.map((bucket) => ({
+          data: displayBuckets.map((bucket) => ({
             value: bucket.amount,
             itemStyle: { color: BUCKET_COLORS[bucket.key], borderRadius: [6, 6, 0, 0] },
           })),
@@ -104,105 +114,189 @@ export function ReceivablesPulse({
         },
       ],
     };
-  }, [report.buckets, currency]);
+  }, [displayBuckets, currency, isCollected]);
 
   return (
     <section className="grid gap-space-md xl:grid-cols-12">
       <div className="flex flex-col gap-space-md xl:col-span-4">
-        <HeroCard
-          label="Cartera vencida"
-          value={formatCompactMoney(totals.vencido, currency)}
-          hint={`${formatPct(totals.pctVencido)} de ${formatCompactMoney(
-            totals.cartera,
-            currency,
-          )} · ${formatCompactMoney(totals.porVencer, currency)} por vencer`}
-          progress={totals.pctVencido}
-          icon={AlertTriangle}
-        />
-        <div className="stagger grid grid-cols-2 gap-space-sm">
-          <Kpi
-            label="Cartera neta"
-            value={formatCompactMoney(totals.neto, currency)}
-            hint={`${formatCompactMoney(totals.aFavor, currency)} a favor`}
-            tone="primary"
-            icon={Wallet}
-          />
-          <Kpi
-            label="Clientes con deuda"
-            value={String(totals.clientesConDeuda)}
-            suffix={`/ ${totals.clientes}`}
-            hint={`${totals.documentos} documentos`}
-            tone="primary"
-            icon={Users}
-          />
-          <Kpi
-            label="Cobrado 90 días"
-            value={formatCompactMoney(totals.cobrado90, currency)}
-            hint={`${totals.clientesSinPago30} sin abonos en 30 d`}
-            tone="success"
-            icon={TrendingUp}
-          />
-          <Kpi
-            label="Cobrado 12 meses"
-            value={formatCompactMoney(totals.cobrado12m, currency)}
-            hint={`${formatCount(totals.pagos12m)} pagos · ${formatCompactMoney(
-              totals.cobrado12mATiempo,
+        {isCollected ? (
+          <HeroCard
+            label="Cobrado este año"
+            value={formatCompactMoney(totals.cartera, currency)}
+            hint={`${formatPct(totals.pctCobranzaATiempo)} a tiempo (${formatCompactMoney(
+              totals.porVencer,
               currency,
-            )} a tiempo`}
-            tone="primary"
+            )}) · ${formatCompactMoney(totals.vencido, currency)} con mora`}
+            progress={totals.pctCobranzaATiempo ?? 0}
             icon={Banknote}
           />
-          <Kpi
-            label="Cobranza a tiempo"
-            value={formatPct(totals.pctCobranzaATiempo)}
-            hint={`${formatCount(totals.pagos12mATiempo)} de ${formatCount(
-              totals.pagos12m,
-            )} pagos`}
-            tone={onTimeTone}
-            icon={CalendarCheck}
+        ) : (
+          <HeroCard
+            label="Cartera vencida"
+            value={formatCompactMoney(totals.vencido, currency)}
+            hint={`${formatPct(totals.pctVencido)} de ${formatCompactMoney(
+              totals.cartera,
+              currency,
+            )} · ${formatCompactMoney(totals.porVencer, currency)} por vencer`}
+            progress={totals.pctVencido}
+            icon={AlertTriangle}
           />
-          <Kpi
-            label="A favor"
-            value={formatCompactMoney(totals.aFavor, currency)}
-            hint={`${totals.notasCredito} adelanto(s) y nota(s)`}
-            tone={totals.aFavor > 0 ? 'success' : 'muted'}
-            icon={HandCoins}
-          />
+        )}
+        <div className="stagger grid grid-cols-2 gap-space-sm">
+          {isCollected ? (
+            <>
+              <Kpi
+                label="Cobrado hoy"
+                value={formatCompactMoney(totals.aFavor, currency)}
+                hint={`${formatCount(totals.notasCredito)} cobro(s) hoy`}
+                tone={totals.aFavor > 0 ? 'success' : 'primary'}
+                icon={HandCoins}
+              />
+              <Kpi
+                label="Clientes con cobros"
+                value={String(totals.clientesConDeuda)}
+                suffix={`/ ${totals.clientes}`}
+                hint={`${formatCount(totals.documentos)} cobros en el año`}
+                tone="primary"
+                icon={Users}
+              />
+              <Kpi
+                label="Cobrado 90 días"
+                value={formatCompactMoney(totals.cobrado90, currency)}
+                hint={`${totals.clientes - totals.clientesSinPago30} con pago en 30 d`}
+                tone="success"
+                icon={TrendingUp}
+              />
+              <Kpi
+                label="Cobrado a tiempo"
+                value={formatCompactMoney(totals.porVencer, currency)}
+                hint={`${formatCount(totals.pagos12mATiempo)} de ${formatCount(
+                  totals.pagos12m,
+                )} cobros`}
+                tone="success"
+                icon={Banknote}
+              />
+              <Kpi
+                label="Cobranza a tiempo"
+                value={formatPct(totals.pctCobranzaATiempo)}
+                hint={`${formatPct(totals.pctVencido)} cobrado con mora`}
+                tone={onTimeTone}
+                icon={CalendarCheck}
+              />
+              <Kpi
+                label="Cobrado con mora"
+                value={formatCompactMoney(totals.vencido, currency)}
+                hint={`${formatCount(totals.documentosVencidos)} cobro(s) vencidos`}
+                tone={totals.vencido > 0 ? 'warning' : 'muted'}
+                icon={Wallet}
+              />
+            </>
+          ) : (
+            <>
+              <Kpi
+                label="Cartera neta"
+                value={formatCompactMoney(totals.neto, currency)}
+                hint={`${formatCompactMoney(totals.aFavor, currency)} a favor`}
+                tone="primary"
+                icon={Wallet}
+              />
+              <Kpi
+                label="Clientes con deuda"
+                value={String(totals.clientesConDeuda)}
+                suffix={`/ ${totals.clientes}`}
+                hint={`${totals.documentos} documentos`}
+                tone="primary"
+                icon={Users}
+              />
+              <Kpi
+                label="Cobrado 90 días"
+                value={formatCompactMoney(totals.cobrado90, currency)}
+                hint={`${totals.clientesSinPago30} sin abonos en 30 d`}
+                tone="success"
+                icon={TrendingUp}
+              />
+              <Kpi
+                label="Cobrado 12 meses"
+                value={formatCompactMoney(totals.cobrado12m, currency)}
+                hint={`${formatCount(totals.pagos12m)} pagos · ${formatCompactMoney(
+                  totals.cobrado12mATiempo,
+                  currency,
+                )} a tiempo`}
+                tone="primary"
+                icon={Banknote}
+              />
+              <Kpi
+                label="Cobranza a tiempo"
+                value={formatPct(totals.pctCobranzaATiempo)}
+                hint={`${formatCount(totals.pagos12mATiempo)} de ${formatCount(
+                  totals.pagos12m,
+                )} pagos`}
+                tone={onTimeTone}
+                icon={CalendarCheck}
+              />
+              <Kpi
+                label="A favor"
+                value={formatCompactMoney(totals.aFavor, currency)}
+                hint={`${totals.notasCredito} adelanto(s) y nota(s)`}
+                tone={totals.aFavor > 0 ? 'success' : 'muted'}
+                icon={HandCoins}
+              />
+            </>
+          )}
         </div>
       </div>
 
       <Card className="flex flex-col xl:col-span-8">
         <div className="flex flex-wrap items-start justify-between gap-space-sm border-b border-outline-variant/30 px-space-md py-space-sm">
           <div>
-            <h2 className="text-title-md font-bold text-on-surface">Antigüedad de la cartera</h2>
+            <h2 className="text-title-md font-bold text-on-surface">
+              {isCollected ? 'Antigüedad de lo cobrado' : 'Antigüedad de la cartera'}
+            </h2>
             <p className="text-label-md text-on-surface-variant">
-              Monto por tramo de vencimiento. La cartera bruta se reparte completa entre las barras.
+              {isCollected
+                ? 'Monto cobrado en el año según los días de atraso que tenía cada documento al momento de cobrarse.'
+                : 'Monto por tramo de vencimiento. La cartera bruta se reparte completa entre las barras.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-space-xs">
-            <Badge tone="danger">{formatPct(totals.pctVencido)} vencido</Badge>
-            <Badge tone="muted">{totals.documentosVencidos} docs vencidos</Badge>
+            {isCollected ? (
+              <>
+                <Badge tone="success">{formatPct(totals.pctCobranzaATiempo)} a tiempo</Badge>
+                <Badge tone="warning">{formatPct(totals.pctVencido)} con mora</Badge>
+                <Badge tone="muted">{formatCount(totals.documentos)} cobros</Badge>
+              </>
+            ) : (
+              <>
+                <Badge tone="danger">{formatPct(totals.pctVencido)} vencido</Badge>
+                <Badge tone="muted">{totals.documentosVencidos} docs vencidos</Badge>
+              </>
+            )}
           </div>
         </div>
         <div className="px-space-sm pb-space-sm">
           <EChart
             option={agingOption}
             height={300}
-            ariaLabel="Distribución de la cartera por tramos de vencimiento"
+            ariaLabel={
+              isCollected
+                ? 'Distribución de lo cobrado por tramos de antigüedad al pagar'
+                : 'Distribución de la cartera por tramos de vencimiento'
+            }
           />
         </div>
         <div className="mt-auto flex flex-wrap items-center gap-x-space-md gap-y-space-xs border-t border-outline-variant/25 px-space-md py-space-sm text-label-sm text-on-surface-variant">
           <span>
-            Días máx. vencido: <strong className="tabular-nums text-on-surface">{totals.diasMaxVencido ?? '—'}</strong>
+            {isCollected ? 'Días máx. atraso al cobrar:' : 'Días máx. vencido:'}{' '}
+            <strong className="tabular-nums text-on-surface">{totals.diasMaxVencido ?? '—'}</strong>
           </span>
           <span>
-            Promedio de atraso:{' '}
+            {isCollected ? 'Promedio de atraso al cobrar:' : 'Promedio de atraso:'}{' '}
             <strong className="tabular-nums text-on-surface">
               {totals.diasPromedioVencido === null ? '—' : `${totals.diasPromedioVencido} d`}
             </strong>
           </span>
           <span>
-            Ticket promedio:{' '}
+            {isCollected ? 'Cobro promedio:' : 'Ticket promedio:'}{' '}
             <strong className="tabular-nums text-on-surface">
               {formatReceivablesMoney(totals.ticketPromedio, currency)}
             </strong>
@@ -211,7 +305,7 @@ export function ReceivablesPulse({
         <div className="flex flex-wrap items-center gap-x-space-md gap-y-space-xs border-t border-outline-variant/25 bg-surface-container-low/40 px-space-md py-space-sm text-label-sm text-on-surface-variant">
           <span className="inline-flex items-center gap-1">
             <Banknote aria-hidden className="size-3.5 text-primary" />
-            Cobrado 12 m:{' '}
+            {isCollected ? 'Cobrado año:' : 'Cobrado 12 m:'}{' '}
             <strong className="tabular-nums text-on-surface">
               {formatCompactMoney(totals.cobrado12m, currency)}
             </strong>
@@ -224,7 +318,7 @@ export function ReceivablesPulse({
             a tiempo
           </span>
           <span>
-            {formatCount(totals.pagos12m)} pagos · {formatCount(totals.pagos12mATiempo)} a tiempo
+            {formatCount(totals.pagos12m)} {isCollected ? 'cobros' : 'pagos'} · {formatCount(totals.pagos12mATiempo)} a tiempo
           </span>
         </div>
       </Card>
@@ -243,13 +337,26 @@ export function ReceivablesAnalysis({
   onVendor: (code: string) => void;
   onClient: (code: string) => void;
 }) {
+  const isCollected = report.filtros.vista === 'cobrado';
+  const displayBuckets = useMemo(
+    () =>
+      report.buckets.map((bucket) =>
+        isCollected && bucket.key === 'POR_VENCER'
+          ? { ...bucket, short: 'A tiempo', label: 'Cobrado a tiempo o antes de vencer' }
+          : bucket,
+      ),
+    [report.buckets, isCollected],
+  );
   const topClients = useMemo(
-    () => report.clientes.filter((row) => row.cartera > 0).slice(0, 8),
+    () => report.clientes.filter((row) => row.cartera > 0).slice(0, 14),
     [report.clientes],
   );
   const vendors = useMemo(
-    () => vendorRows(report.clientes).filter((vendor) => vendor.cartera > 0).slice(0, 6),
-    [report.clientes],
+    () =>
+      vendorRows(report.clientes, isCollected)
+        .filter((vendor) => vendor.cartera > 0)
+        .slice(0, 6),
+    [report.clientes, isCollected],
   );
   const maxVendor = vendors[0]?.cartera ?? 0;
   const maxClient = topClients[0]?.cartera ?? 0;
@@ -259,7 +366,7 @@ export function ReceivablesAnalysis({
       row.nombre.length > 30 ? `${row.nombre.slice(0, 29)}…` : row.nombre,
     );
     const bucketSeries: Record<string, unknown>[] = RECEIVABLES_BUCKETS.map((bucket) => ({
-      name: bucket.short,
+      name: isCollected && bucket.key === 'POR_VENCER' ? 'A tiempo' : bucket.short,
       type: 'bar',
       stack: 'aging',
       barWidth: 18,
@@ -300,8 +407,9 @@ export function ReceivablesAnalysis({
             const amount = bucketAmount(row, bucket.key);
             if (amount <= 0) return '';
             const pct = row.cartera > 0 ? (amount / row.cartera) * 100 : 0;
+            const shortLabel = isCollected && bucket.key === 'POR_VENCER' ? 'A tiempo' : bucket.short;
             return `<div style="display:flex;justify-content:space-between;gap:16px;white-space:nowrap"><span style="color:#c3c6d1">${
-              bucket.short
+              shortLabel
             }</span><span><b>${formatReceivablesMoney(
               amount,
               currency,
@@ -312,7 +420,11 @@ export function ReceivablesAnalysis({
           return `<div style="font-weight:700;margin-bottom:4px">${row.nombre}</div><div style="margin-bottom:6px">${formatReceivablesMoney(
             row.cartera,
             currency,
-          )} · <span style="color:#fca5a5">${formatPct(row.pctVencido)} vencido</span> · ${
+          )} · <span style="color:${isCollected ? '#86efac' : '#fca5a5'}">${
+            isCollected
+              ? `${formatPct(row.pctCobranzaATiempo)} a tiempo`
+              : `${formatPct(row.pctVencido)} vencido`
+          }</span> · ${
             row.vendedor
           }</div>${lines}`;
         },
@@ -360,14 +472,20 @@ export function ReceivablesAnalysis({
         },
       ],
     };
-  }, [topClients, maxClient, currency]);
+  }, [topClients, maxClient, currency, isCollected]);
 
   return (
     <div className="flex flex-col gap-space-md">
       <Card className="flex flex-wrap items-center justify-between gap-space-sm px-space-md py-space-sm">
-        <AgingLegend buckets={report.buckets} />
+        <AgingLegend
+          buckets={displayBuckets}
+          caption={isCollected ? 'Atraso al cobrar' : 'Antigüedad'}
+          pctLabel={isCollected ? 'de lo cobrado' : 'de la cartera'}
+        />
         <p className="text-label-sm normal-case text-on-surface-variant">
-          Color = antigüedad · largo = deuda total
+          {isCollected
+            ? 'Color = antigüedad al cobrar · largo = total cobrado'
+            : 'Color = antigüedad · largo = deuda total'}
         </p>
       </Card>
 
@@ -377,8 +495,9 @@ export function ReceivablesAnalysis({
             <div>
               <h2 className="text-title-md font-bold text-on-surface">Concentración por cliente</h2>
               <p className="text-label-md text-on-surface-variant">
-                Los mayores saldos, con su mezcla de antigüedad. Pasa el cursor para ver el
-                desglose y haz clic para abrir el cliente.
+                {isCollected
+                  ? 'Los clientes con mayor cobranza en el año y la antigüedad con la que pagaron. Haz clic para abrir sus cobros.'
+                  : 'Los mayores saldos, con su mezcla de antigüedad. Pasa el cursor para ver el desglose y haz clic para abrir el cliente.'}
               </p>
             </div>
             <Badge tone={report.risk.top5Pct >= 80 ? 'danger' : 'warning'}>
@@ -389,8 +508,12 @@ export function ReceivablesAnalysis({
             <div className="px-space-sm pb-space-sm">
               <EChart
                 option={topOption}
-                height={300}
-                ariaLabel="Clientes con mayor cartera, repartida por tramos de antigüedad"
+                height={Math.max(300, topClients.length * 34)}
+                ariaLabel={
+                  isCollected
+                    ? 'Clientes con mayor cobranza, repartida por tramos de antigüedad al pagar'
+                    : 'Clientes con mayor cartera, repartida por tramos de antigüedad'
+                }
                 pointerCategories={topClients.map((_, index) => index)}
                 onCategoryClick={(index) => {
                   const row = topClients[index];
@@ -400,7 +523,9 @@ export function ReceivablesAnalysis({
             </div>
           ) : (
             <p className="px-space-md py-space-lg text-body-md text-on-surface-variant">
-              Sin clientes con deuda para los filtros actuales.
+              {isCollected
+                ? 'Sin clientes con cobros en el año para los filtros actuales.'
+                : 'Sin clientes con deuda para los filtros actuales.'}
             </p>
           )}
         </Card>
@@ -408,9 +533,13 @@ export function ReceivablesAnalysis({
         <Card className="xl:col-span-4">
           <div className="flex items-start justify-between gap-space-sm px-space-md pt-space-md">
             <div>
-              <h2 className="text-title-md font-bold text-on-surface">Cartera por vendedor</h2>
+              <h2 className="text-title-md font-bold text-on-surface">
+                {isCollected ? 'Cobranza por vendedor' : 'Cartera por vendedor'}
+              </h2>
               <p className="text-label-md text-on-surface-variant">
-                Cómo se reparte la deuda de cada vendedor por antigüedad. Haz clic para filtrar.
+                {isCollected
+                  ? 'Cómo se reparte lo cobrado de cada vendedor según el atraso al pagar. Haz clic para filtrar.'
+                  : 'Cómo se reparte la deuda de cada vendedor por antigüedad. Haz clic para filtrar.'}
               </p>
             </div>
             <Landmark aria-hidden className="size-4 text-primary" />
@@ -420,7 +549,11 @@ export function ReceivablesAnalysis({
               <li key={`${vendor.codigo}-${vendor.vendedor}`}>
                 <AgingMixRow
                   title={vendor.vendedor}
-                  subtitle={`${vendor.clientes} clientes · ${formatPct(vendor.pctVencido)} vencido`}
+                  subtitle={
+                    isCollected
+                      ? `${vendor.clientes} clientes · ${formatPct(100 - vendor.pctVencido)} a tiempo`
+                      : `${vendor.clientes} clientes · ${formatPct(vendor.pctVencido)} vencido`
+                  }
                   amount={vendor.cartera}
                   segments={vendor.aging}
                   max={maxVendor}
@@ -432,20 +565,67 @@ export function ReceivablesAnalysis({
             ))}
             {vendors.length === 0 && (
               <li className="py-space-md text-body-md text-on-surface-variant">
-                Sin vendedores con cartera.
+                {isCollected ? 'Sin vendedores con cobros.' : 'Sin vendedores con cartera.'}
               </li>
             )}
           </ul>
         </Card>
 
-        <RiskCards report={report} currency={currency} />
+        <RiskCards report={report} currency={currency} isCollected={isCollected} />
       </section>
     </div>
   );
 }
 
-function RiskCards({ report, currency }: { report: ReceivablesResponse; currency: ReceivablesCurrency }) {
+function RiskCards({
+  report,
+  currency,
+  isCollected,
+}: {
+  report: ReceivablesResponse;
+  currency: ReceivablesCurrency;
+  isCollected: boolean;
+}) {
   const risk = report.risk;
+  const totals = report.totals;
+  if (isCollected) {
+    return (
+      <div className="flex flex-col gap-space-sm xl:col-span-3">
+        <RiskCard
+          tone="success"
+          icon={HandCoins}
+          label="Cobrado hoy"
+          value={formatReceivablesMoney(totals.aFavor, currency)}
+          detail={`${formatCount(totals.notasCredito)} cobro(s) registrado(s) hoy`}
+        />
+        <RiskCard
+          tone="warning"
+          icon={AlertTriangle}
+          label="Cobrado con +90 días"
+          value={`${risk.clientesMas90} clientes`}
+          detail={`${formatReceivablesMoney(risk.montoMas90, currency)} · ${risk.clientesMas150} con +150 d`}
+        />
+        <RiskCard
+          tone={risk.top5Pct >= 80 ? 'warning' : 'primary'}
+          icon={Landmark}
+          label="Mayor cobro del año"
+          value={risk.topCliente ? formatPct(risk.topCliente.pct) : '—'}
+          detail={
+            risk.topCliente
+              ? `${risk.topCliente.nombre} · ${formatCompactMoney(risk.topCliente.monto, currency)}`
+              : 'Sin cobros concentrados'
+          }
+        />
+        <RiskCard
+          tone="primary"
+          icon={Wallet}
+          label="Deuda actual de estos clientes"
+          value={formatCompactMoney(totals.neto, currency)}
+          detail="Saldo pendiente hoy en Profit"
+        />
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-space-sm xl:col-span-3">
       <RiskCard

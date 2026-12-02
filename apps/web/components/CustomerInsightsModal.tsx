@@ -63,6 +63,7 @@ import type { SellerClientContext } from '../lib/seller-context';
 import { statementUpdatedAt } from '../lib/statement';
 import { CustomerOrdersPanel } from './CustomerOrdersPanel';
 import { CustomerNotesPanel } from './CustomerNotesPanel';
+import { CustomerStatementPanel } from './CustomerStatementDialog';
 import { EChart } from './EChart';
 import { SellerClientContextPanel } from './forecast/SellerClientContextPanel';
 import type { Column } from './ui';
@@ -81,7 +82,7 @@ import {
   fmtQty,
 } from './ui';
 
-type InsightTab = 'resumen' | 'productos' | 'oportunidades' | 'pedidos';
+type InsightTab = 'resumen' | 'productos' | 'oportunidades' | 'pedidos' | 'cuenta';
 type ProductFilter = 'todos' | 'perdidos' | 'cayendo' | 'nuevos';
 
 const CHART_TOOLTIP = {
@@ -599,12 +600,10 @@ function AnnualTable({ data }: { data: CustomerInsightResponse }) {
 // abrir la ficha, arriba del gráfico y sin scroll.
 function CadenceCreditRow({
   data,
-  customer,
   onOpenStatement,
 }: {
   data: CustomerInsightResponse;
-  customer: Customer;
-  onOpenStatement: (customer: Customer) => void;
+  onOpenStatement: () => void;
 }) {
   const segment = SEGMENT_META[data.cadence.segment];
   const lastSale = data.totals.lastSaleDate ?? data.previousTotals?.lastSaleDate ?? null;
@@ -801,10 +800,10 @@ function CadenceCreditRow({
           </div>
           <button
             type="button"
-            onClick={() => onOpenStatement(customer)}
+            onClick={onOpenStatement}
             className="mt-space-sm inline-flex h-9 items-center gap-space-2xs rounded-pill border border-outline-variant/50 px-space-md font-semibold text-label-md text-primary-container transition-colors hover:bg-surface-container-low"
           >
-            <Receipt aria-hidden className="size-4" /> Abrir estado de cuenta
+            <Receipt aria-hidden className="size-4" /> Ver estado de cuenta
           </button>
         </div>
       </section>
@@ -1431,14 +1430,12 @@ export function CustomerInsightsModal({
   customer,
   context = null,
   onClose,
-  onOpenStatement,
 }: {
   open: boolean;
   customer: Customer | null;
   /** Contexto del expediente de vendedor: abre las notas del mes, no la 360. */
   context?: SellerClientContext | null;
   onClose: () => void;
-  onOpenStatement: (customer: Customer) => void;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useState<InsightTab>('resumen');
@@ -1605,6 +1602,7 @@ export function CustomerInsightsModal({
                     { value: 'productos', label: 'Productos' },
                     { value: 'oportunidades', label: 'Oportunidades' },
                     { value: 'pedidos', label: 'Pedidos' },
+                    { value: 'cuenta', label: 'Cuenta' },
                   ]}
                 />
               </div>
@@ -1619,27 +1617,31 @@ export function CustomerInsightsModal({
                     Volver al contexto
                   </button>
                 )}
-                <Select
-                  value={months}
-                  onChange={(value) => setMonths(value as '12' | '24' | '36')}
-                  ariaLabel="Ventana de meses del informe"
-                  options={[
-                    { value: '12', label: '12 meses' },
-                    { value: '24', label: '24 meses' },
-                    { value: '36', label: '36 meses' },
-                  ]}
-                  className="w-32"
-                />
-                <Select
-                  value={currency}
-                  onChange={(value) => setCurrency(value as CustomerStatementCurrency)}
-                  ariaLabel="Moneda del informe"
-                  options={[
-                    { value: 'USD', label: 'USD' },
-                    { value: 'BS', label: 'Bs' },
-                  ]}
-                  className="w-24"
-                />
+                {tab !== 'cuenta' && (
+                  <>
+                    <Select
+                      value={months}
+                      onChange={(value) => setMonths(value as '12' | '24' | '36')}
+                      ariaLabel="Ventana de meses del informe"
+                      options={[
+                        { value: '12', label: '12 meses' },
+                        { value: '24', label: '24 meses' },
+                        { value: '36', label: '36 meses' },
+                      ]}
+                      className="w-32"
+                    />
+                    <Select
+                      value={currency}
+                      onChange={(value) => setCurrency(value as CustomerStatementCurrency)}
+                      ariaLabel="Moneda del informe"
+                      options={[
+                        { value: 'USD', label: 'USD' },
+                        { value: 'BS', label: 'Bs' },
+                      ]}
+                      className="w-24"
+                    />
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -1756,7 +1758,7 @@ export function CustomerInsightsModal({
                 </div>
 
                 {tab === 'resumen' && (
-                  <CadenceCreditRow data={data} customer={customer} onOpenStatement={onOpenStatement} />
+                  <CadenceCreditRow data={data} onOpenStatement={() => setTab('cuenta')} />
                 )}
 
                 <AlertsBlock alerts={data.alerts} currency={data.currency} />
@@ -1802,6 +1804,7 @@ export function CustomerInsightsModal({
                       </section>
                     </div>
                   )}
+                  {tab === 'cuenta' && <CustomerStatementPanel customer={customer} />}
                 </div>
 
                 {data.truncated && (

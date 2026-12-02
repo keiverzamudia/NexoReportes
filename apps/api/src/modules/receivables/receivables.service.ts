@@ -35,6 +35,8 @@ import {
 
 const MAX_DOCUMENTS = 5000;
 const QUERY_LIMIT = MAX_DOCUMENTS + 1;
+const COLLECTED_MAX_DOCUMENTS = 15000;
+const COLLECTED_QUERY_LIMIT = COLLECTED_MAX_DOCUMENTS + 1;
 const CACHE_TTL_MS = 60_000;
 
 const PROFIT_RECEIVABLES_DOCS_SQL = `
@@ -173,8 +175,65 @@ GROUP BY
   END
 `;
 
+// Detalle de cobros del año en curso para la vista «Cobrado» del switch en Cartera.
+// Cada renglón aplicado a una factura (FACT, N/DB, AJPM, GIRO) viaja con los
+// días de atraso al momento de cobrarse (`fec_cob - fec_venc`), si fue cobrado
+// hoy y su monto en Bs / tasa para convertir a USD.
+const PROFIT_RECEIVABLES_COLLECTED_DOCS_SQL = `
+SELECT TOP (${COLLECTED_QUERY_LIMIT}) /* nexo:receivables_collected_docs */
+  RTRIM(c.co_cli) AS co_cli,
+  RTRIM(ISNULL(cl.cli_des, '')) AS cli_des,
+  RTRIM(ISNULL(c.co_ven, '')) AS co_ven,
+  RTRIM(ISNULL(v.ven_des, '')) AS ven_des,
+  RTRIM(ISNULL(cl.co_ven, '')) AS co_ven_cartera,
+  RTRIM(ISNULL(vc.ven_des, '')) AS ven_des_cartera,
+  RTRIM(ISNULL(rc.tp_doc_cob, '')) AS tipo_doc,
+  rc.doc_num AS nro_doc,
+  c.cob_num AS cob_num,
+  rc.fec_emis,
+  rc.fec_venc,
+  c.fec_cob,
+  CASE
+    WHEN rc.fec_venc IS NULL OR rc.fec_venc <= '1990-01-01' THEN NULL
+    ELSE DATEDIFF(DAY, rc.fec_venc, c.fec_cob)
+  END AS dias_venc,
+  CASE
+    WHEN CAST(c.fec_cob AS date) = CAST(GETDATE() AS date) THEN 1
+    ELSE 0
+  END AS cobrado_hoy,
+  ISNULL(rc.neto, rc.mont_cob) AS monto_net,
+  rc.mont_cob AS saldo,
+  rc.tasa,
+  RTRIM(ISNULL(cl.tipo, '')) AS tipo_cli,
+  RTRIM(ISNULL(tc.des_tipo, '')) AS tipo_des,
+  RTRIM(ISNULL(cl.co_zon, '')) AS co_zon,
+  RTRIM(ISNULL(z.zon_des, '')) AS zona_des,
+  RTRIM(ISNULL(cl.co_seg, '')) AS co_seg,
+  RTRIM(ISNULL(s.seg_des, '')) AS seg_des,
+  cl.mont_cre,
+  cl.plaz_pag,
+  SYSUTCDATETIME() AS as_of
+FROM dbo.cobros AS c
+INNER JOIN dbo.reng_cob AS rc ON rc.cob_num = c.cob_num
+INNER JOIN dbo.clientes AS cl ON cl.co_cli = c.co_cli
+LEFT JOIN dbo.vendedor AS v ON v.co_ven = c.co_ven
+LEFT JOIN dbo.vendedor AS vc ON vc.co_ven = cl.co_ven
+LEFT JOIN dbo.tipo_cli AS tc ON tc.tip_cli = cl.tipo
+LEFT JOIN dbo.zona AS z ON z.co_zon = cl.co_zon
+LEFT JOIN dbo.segmento AS s ON s.co_seg = cl.co_seg
+WHERE c.anulado = 0
+  AND rc.mont_cob > 0
+  AND rc.tp_doc_cob IN ('FACT', 'N/DB', 'AJPM', 'GIRO')
+  AND (rc.moneda LIKE 'US$%' OR rc.moneda LIKE 'USD%')
+  AND c.fec_cob IS NOT NULL
+  AND c.fec_cob >= DATEFROMPARTS(YEAR(GETDATE()), 1, 1)
+ORDER BY c.fec_cob DESC, c.co_cli, rc.tp_doc_cob, rc.doc_num
+`;
+
 interface Snapshot {
   docs: ReceivablesDoc[];
+  collectedDocs: ReceivablesDoc[];
+  collectedTruncated: boolean;
   payments: PaymentMap;
   paymentAging: Record<string, unknown>[] | null;
   asOf: string;
@@ -198,11 +257,14 @@ export class ReceivablesService {
 
   async report(query: ReceivablesQuery): Promise<ReceivablesResponse> {
     const snapshot = await this.getSnapshot(query.refresh === true);
+    const vista = query.vista ?? 'por_cobrar';
+    const isCollectedView = vista === 'cobrado';
     const currency: ReceivablesCurrency = query.moneda ?? 'USD';
     const solVencido = query.soloVencido === true;
     const incluirAFavor = query.incluirAFavor === true;
 
-    const filtered = filterDocs(snapshot.docs, {
+    const baseDocs = isCollectedView ? snapshot.collectedDocs : snapshot.docs;
+    const filtered = filterDocs(baseDocs, {
       q: query.q,
       vendedor: query.vendedor,
       tipoCliente: query.tipoCliente,
@@ -213,7 +275,23 @@ export class ReceivablesService {
       soloVencido: solVencido,
     });
 
-    const result = aggregate(filtered, snapshot.payments, currency);
+    let openDebtByClient: Map<string, number> | undefined;
+    if (isCollectedView) {
+      openDebtByClient = new Map<string, number>();
+      for (const doc of snapshot.docs) {
+        if (doc.esCredito) continue;
+        const amount = currency === 'USD' ? doc.saldoUsd ?? 0 : doc.saldoBs;
+        openDebtByClient.set(
+          doc.clienteCodigo,
+          (openDebtByClient.get(doc.clienteCodigo) ?? 0) + amount,
+        );
+      }
+    }
+
+    const result = aggregate(filtered, snapshot.payments, currency, {
+      isCollectedView,
+      openDebtByClient,
+    });
     // Un tipo de documento explícito siempre se lista: el filtro ya restringe
     // a ese tipo, así que ocultar sus créditos (ADEL, N/CR) dejaría la tabla
     // vacía aunque el usuario los haya pedido.
@@ -225,6 +303,7 @@ export class ReceivablesService {
       moneda: currency,
       source: this.profit.dialect === 'mssql' ? 'profit' : 'fixtures',
       filtros: {
+        vista,
         moneda: currency,
         q: query.q ?? '',
         vendedor: query.vendedor ?? '',
@@ -246,11 +325,11 @@ export class ReceivablesService {
       quality: {
         sinTasa: result.totals.sinTasa,
         sinVencimiento: result.totals.sinVencimiento,
-        truncado: snapshot.truncated,
+        truncado: isCollectedView ? snapshot.collectedTruncated : snapshot.truncated,
       },
       clientes: result.clientes,
       documentos,
-      opciones: optionsFromDocs(snapshot.docs),
+      opciones: optionsFromDocs(baseDocs),
     };
   }
 
@@ -312,13 +391,31 @@ export class ReceivablesService {
       );
     }
 
+    let rawCollectedDocs: Record<string, unknown>[] = [];
+    try {
+      rawCollectedDocs = await this.profit.selectQuery(
+        PROFIT_RECEIVABLES_COLLECTED_DOCS_SQL,
+        COLLECTED_QUERY_LIMIT,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo leer el detalle de cobros en Profit: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
     const docs = rawDocs.map((row) => mapRawDoc(row));
+    const collectedDocs = rawCollectedDocs.map((row) => mapRawDoc(row));
     const truncated = rawDocs.length > MAX_DOCUMENTS;
+    const collectedTruncated = rawCollectedDocs.length > COLLECTED_MAX_DOCUMENTS;
     const asOf =
       isoDate(rawDocs[0]?.as_of) ?? new Date().toISOString();
 
     return {
       docs,
+      collectedDocs,
+      collectedTruncated,
       payments: mapPayments(rawPayments),
       paymentAging: rawPaymentAging,
       asOf,

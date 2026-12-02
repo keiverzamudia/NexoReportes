@@ -57,8 +57,11 @@ export interface ReceivablesDoc {
   plazoPago: number | null;
   tipoDoc: string;
   nroDoc: number;
+  nroRecibo?: number | null;
   fechaEmision: string | null;
   fechaVencimiento: string | null;
+  fechaCobro?: string | null;
+  cobradoHoy?: boolean;
   diasVencimiento: number;
   tramo: ReceivablesBucketKey | null;
   esCredito: boolean;
@@ -223,6 +226,9 @@ export function mapRawDoc(raw: Record<string, unknown>): ReceivablesDoc {
   const segmento = text(raw.co_seg);
   const segmentoLabel = text(raw.seg_des) || segmento;
   const fechaVencimiento = isoDate(raw.fec_venc);
+  const fechaCobro = isoDate(raw.fec_cob);
+  const nroRecibo = integerOrNull(raw.cob_num);
+  const cobradoHoy = raw.cobrado_hoy === 1 || raw.cobrado_hoy === true || raw.cobrado_hoy === '1';
 
   return {
     clienteCodigo: text(raw.co_cli).toUpperCase(),
@@ -241,8 +247,11 @@ export function mapRawDoc(raw: Record<string, unknown>): ReceivablesDoc {
     plazoPago: integerOrNull(raw.plaz_pag),
     tipoDoc,
     nroDoc: integerOrNull(raw.nro_doc) ?? 0,
+    ...(nroRecibo !== null ? { nroRecibo } : {}),
     fechaEmision: isoDate(raw.fec_emis),
     fechaVencimiento,
+    ...(fechaCobro !== null ? { fechaCobro } : {}),
+    ...(cobradoHoy ? { cobradoHoy: true } : {}),
     diasVencimiento,
     tramo: esCredito ? null : bucketOfDoc(diasVencimiento, fechaVencimiento),
     esCredito,
@@ -279,8 +288,9 @@ export function filterDocs(docs: ReceivablesDoc[], filters: ReceivablesFilterInp
     if (filters.tipoCliente && doc.tipoCliente !== filters.tipoCliente) return false;
     if (filters.zona && doc.zona !== filters.zona) return false;
     if (filters.tipoDoc && doc.tipoDoc !== filters.tipoDoc) return false;
-    if (filters.desde && dayOf(doc.fechaEmision) < filters.desde) return false;
-    if (filters.hasta && dayOf(doc.fechaEmision) > filters.hasta) return false;
+    const refDay = dayOf(doc.fechaCobro ?? doc.fechaEmision);
+    if (filters.desde && refDay < filters.desde) return false;
+    if (filters.hasta && refDay > filters.hasta) return false;
     if (filters.soloVencido && (doc.esCredito || doc.diasVencimiento <= 0)) return false;
     if (q) {
       const haystack = normalizeSearch(
@@ -313,8 +323,10 @@ function docToRow(doc: ReceivablesDoc, currency: ReceivablesCurrency): Receivabl
     vendedorCodigo: doc.vendedorCodigo || doc.vendedorCarteraCodigo,
     tipoDoc: doc.tipoDoc,
     nroDoc: doc.nroDoc,
+    ...(doc.nroRecibo !== undefined ? { nroRecibo: doc.nroRecibo } : {}),
     fechaEmision: doc.fechaEmision,
     fechaVencimiento: doc.fechaVencimiento,
+    ...(doc.fechaCobro !== undefined ? { fechaCobro: doc.fechaCobro } : {}),
     diasVencimiento: doc.diasVencimiento,
     tramo: doc.tramo,
     saldo: round2(amountOf(doc, currency)),
@@ -348,7 +360,10 @@ export function aggregate(
   docs: ReceivablesDoc[],
   payments: PaymentMap,
   currency: ReceivablesCurrency,
+  options?: { isCollectedView?: boolean; openDebtByClient?: Map<string, number> },
 ): ReceivablesAggregate {
+  const isCollectedView = options?.isCollectedView === true;
+  const openDebtByClient = options?.openDebtByClient;
   const clients = new Map<string, ClientAccum>();
 
   for (const doc of docs) {
@@ -375,6 +390,10 @@ export function aggregate(
     } else {
       current.cartera += amount;
       current.documentos += 1;
+      if (isCollectedView && doc.cobradoHoy) {
+        current.aFavor += amount;
+        current.notasCredito += 1;
+      }
       if (doc.tramo) {
         current.buckets.amounts[doc.tramo] += amount;
       }
@@ -396,7 +415,7 @@ export function aggregate(
       }
     }
 
-    const emitted = dayOf(doc.fechaEmision);
+    const emitted = dayOf(doc.fechaCobro ?? doc.fechaEmision);
     if (emitted && (!current.ultimaEmision || emitted > current.ultimaEmision)) {
       current.ultimaEmision = emitted;
     }
@@ -411,17 +430,22 @@ export function aggregate(
     const vencido = round2(item.vencido);
     const pctVencido = cartera > 0 ? round2((vencido / cartera) * 100) : 0;
     const limite = item.doc.limiteCredito;
-    const excedeLimite = currency === 'USD' && limite !== null && limite > 0 && cartera > limite;
+    const openDebt = openDebtByClient?.get(item.doc.clienteCodigo) ?? 0;
+    const excedeLimite = isCollectedView
+      ? currency === 'USD' && limite !== null && limite > 0 && openDebt > limite
+      : currency === 'USD' && limite !== null && limite > 0 && cartera > limite;
     const cobrado90 =
       payment === null
         ? 0
         : round2(currency === 'USD' ? payment.cobrado90Usd : payment.cobrado90Bs);
-    const cobrado12m =
-      payment === null
+    const cobrado12m = isCollectedView
+      ? cartera
+      : payment === null
         ? 0
         : round2(currency === 'USD' ? payment.cobrado12mUsd : payment.cobrado12mBs);
-    const cobrado12mATiempo =
-      payment === null
+    const cobrado12mATiempo = isCollectedView
+      ? round2(item.buckets.amounts.POR_VENCER)
+      : payment === null
         ? 0
         : round2(
             currency === 'USD' ? payment.cobrado12mATiempoUsd : payment.cobrado12mATiempoBs,
@@ -444,7 +468,7 @@ export function aggregate(
       plazoPago: item.doc.plazoPago,
       cartera,
       aFavor,
-      neto: round2(cartera - aFavor),
+      neto: isCollectedView ? round2(openDebt) : round2(cartera - aFavor),
       porVencer: round2(item.buckets.amounts.POR_VENCER),
       d1_30: round2(item.buckets.amounts.D1_30),
       d31_60: round2(item.buckets.amounts.D31_60),
@@ -461,7 +485,7 @@ export function aggregate(
       diasMaxVencido: item.diasMaxVencido,
       vencimientoMasAntiguo: item.vencimientoMasAntiguo,
       ultimaEmision: item.ultimaEmision,
-      ultimoPago: payment?.ultimoPago ?? null,
+      ultimoPago: payment?.ultimoPago ?? (isCollectedView ? item.ultimaEmision : null),
       diasSinPago: payment?.diasSinPago ?? null,
       cobrado90,
       cobrado12m,
@@ -473,7 +497,7 @@ export function aggregate(
 
   rows.sort((a, b) => b.cartera - a.cartera || a.nombre.localeCompare(b.nombre, 'es'));
 
-  const totals = buildTotals(rows, docs, currency, payments);
+  const totals = buildTotals(rows, docs, currency, payments, isCollectedView);
   const buckets = buildBuckets(rows, docs);
   const risk = buildRisk(rows);
 
@@ -501,6 +525,7 @@ function buildTotals(
   docs: ReceivablesDoc[],
   currency: ReceivablesCurrency,
   payments: PaymentMap,
+  isCollectedView = false,
 ): ReceivablesTotals {
   const cartera = round2(rows.reduce((sum, row) => sum + row.cartera, 0));
   const aFavor = round2(rows.reduce((sum, row) => sum + row.aFavor, 0));
@@ -516,6 +541,7 @@ function buildTotals(
     d1_30 + d31_60 + d61_90 + d91_120 + d121_150 + d150Desde2025 + d150Hasta2025,
   );
   const documentos = rows.reduce((sum, row) => sum + row.documentos, 0);
+  const documentosVencidos = rows.reduce((sum, row) => sum + row.vencidos, 0);
   const notasCredito = rows.reduce((sum, row) => sum + row.notasCredito, 0);
   const diasMax = rows.reduce<number | null>(
     (max, row) =>
@@ -537,16 +563,22 @@ function buildTotals(
   const cobrado12mATiempo = round2(rows.reduce((sum, row) => sum + row.cobrado12mATiempo, 0));
   // Los conteos salen del mapa de cobranza de los clientes visibles, no de un
   // total global: así el KPI y la tabla siempre cuadran con los filtros.
-  const pagos12m = rows.reduce((sum, row) => sum + (payments.get(row.codigo)?.pagos12m ?? 0), 0);
-  const pagos12mATiempo = rows.reduce(
-    (sum, row) => sum + (payments.get(row.codigo)?.pagos12mATiempo ?? 0),
-    0,
-  );
+  const pagos12m = isCollectedView
+    ? documentos
+    : rows.reduce((sum, row) => sum + (payments.get(row.codigo)?.pagos12m ?? 0), 0);
+  const pagos12mATiempo = isCollectedView
+    ? Math.max(0, documentos - documentosVencidos)
+    : rows.reduce(
+        (sum, row) => sum + (payments.get(row.codigo)?.pagos12mATiempo ?? 0),
+        0,
+      );
 
   return {
     cartera,
     aFavor,
-    neto: round2(cartera - aFavor),
+    neto: isCollectedView
+      ? round2(rows.reduce((sum, row) => sum + row.neto, 0))
+      : round2(cartera - aFavor),
     porVencer,
     d1_30,
     d31_60,
@@ -561,7 +593,7 @@ function buildTotals(
     clientesConDeuda: debtors,
     clientesVencidos: rows.filter((row) => row.vencido > 0).length,
     documentos,
-    documentosVencidos: rows.reduce((sum, row) => sum + row.vencidos, 0),
+    documentosVencidos,
     notasCredito,
     diasMaxVencido: diasMax,
     diasPromedioVencido: vencido > 0 && weightedDays > 0 ? round2(weightedDays / vencido) : null,

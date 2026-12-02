@@ -58,7 +58,6 @@ import {
 import { EChart } from '../EChart';
 import { ModuleHelp } from '../help/ColumnHelp';
 import { CustomerInsightsModal } from '../CustomerInsightsModal';
-import { CustomerStatementDialog } from '../CustomerStatementDialog';
 import {
   SELLERS_HELP_RULES,
   SELLERS_HELP_TITLE,
@@ -188,7 +187,6 @@ export function SellerDetailDrawer({
   const [onlyOthers, setOnlyOthers] = useState(false);
   const [insightsCustomer, setInsightsCustomer] = useState<Customer | null>(null);
   const [insightsContext, setInsightsContext] = useState<SellerClientContext | null>(null);
-  const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false);
   const [productSearch, setProductSearch] = useState('');
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
@@ -541,8 +539,8 @@ export function SellerDetailDrawer({
   const historyChart = useMemo(() => monthlyHistoryDualOption(seller), [seller]);
 
   useEffect(() => {
-    modalOpenRef.current = Boolean(insightsCustomer || statementCustomer || quotaDialogOpen);
-  }, [insightsCustomer, statementCustomer, quotaDialogOpen]);
+    modalOpenRef.current = Boolean(insightsCustomer || quotaDialogOpen);
+  }, [insightsCustomer, quotaDialogOpen]);
 
   useEffect(() => {
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1589,20 +1587,7 @@ export function SellerDetailDrawer({
           setInsightsCustomer(null);
           setInsightsContext(null);
         }}
-        onOpenStatement={(customer) => {
-          setInsightsCustomer(null);
-          setInsightsContext(null);
-          setStatementCustomer(customer);
-        }}
       />
-
-      {statementCustomer && (
-        <CustomerStatementDialog
-          open
-          customer={statementCustomer}
-          onClose={() => setStatementCustomer(null)}
-        />
-      )}
     </>
   );
 }

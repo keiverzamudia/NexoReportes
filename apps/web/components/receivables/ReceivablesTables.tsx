@@ -8,8 +8,8 @@ import {
   ReceivablesDocumentRow,
   ReceivablesResponse,
 } from '@nexo/contracts';
-import { ChevronDown, ChevronRight, AlertTriangle, ReceiptText } from 'lucide-react';
-import { useMemo } from 'react';
+import { ChevronRight, AlertTriangle, ReceiptText, X } from 'lucide-react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { Column } from '../ui';
 import { Badge, DataTable, EmptyState, cx } from '../ui';
 import {
@@ -31,14 +31,21 @@ import {
 // respuesta del API, sin una consulta adicional por fila.
 // ============================================================
 
-export function BucketBadge({ bucket }: { bucket: ReceivablesBucketKey }) {
+export function BucketBadge({
+  bucket,
+  isCollected = false,
+}: {
+  bucket: ReceivablesBucketKey;
+  isCollected?: boolean;
+}) {
   const meta = bucketMeta(bucket);
+  const label = isCollected && bucket === 'POR_VENCER' ? 'A tiempo' : meta.label;
   return (
     <span
       className="inline-flex items-center whitespace-nowrap rounded-pill px-2.5 py-1 text-label-sm font-bold"
       style={{ backgroundColor: `${BUCKET_COLORS[bucket]}18`, color: BUCKET_TEXT_COLORS[bucket] }}
     >
-      {meta.label}
+      {label}
     </span>
   );
 }
@@ -96,29 +103,36 @@ function clientMeta(row: ReceivablesClientRow): string {
     .join(' · ');
 }
 
-function bucketColumns(currency: ReceivablesCurrency): Column<ReceivablesClientRow>[] {
-  return RECEIVABLES_BUCKETS.map((bucket) => ({
-    key: bucket.key,
-    header: bucket.short,
-    align: 'right',
-    kind: 'detail',
-    className: 'min-w-[92px]',
-    sortValue: (row) => bucketAmount(row, bucket.key),
-    help: {
-      id: bucket.key,
-      title: bucket.label,
-      short: bucket.range,
-      what: `Monto de los documentos débito en el tramo ${bucket.label.toLowerCase()}.`,
-    },
-    render: (row) => {
-      const value = bucketAmount(row, bucket.key);
-      return value > 0 ? (
-        <span className="font-semibold tabular-nums text-on-surface">{formatReceivablesMoney(value, currency)}</span>
-      ) : (
-        <span className="text-outline">—</span>
-      );
-    },
-  }));
+function bucketColumns(currency: ReceivablesCurrency, isCollected = false): Column<ReceivablesClientRow>[] {
+  return RECEIVABLES_BUCKETS.map((bucket) => {
+    const isPorVencer = isCollected && bucket.key === 'POR_VENCER';
+    const header = isPorVencer ? 'A tiempo' : bucket.short;
+    const title = isPorVencer ? 'Cobrado a tiempo' : bucket.label;
+    return {
+      key: bucket.key,
+      header,
+      align: 'right',
+      kind: 'detail',
+      className: 'min-w-[92px]',
+      sortValue: (row) => bucketAmount(row, bucket.key),
+      help: {
+        id: bucket.key,
+        title,
+        short: isPorVencer ? 'Pagado al día o antes' : bucket.range,
+        what: isCollected
+          ? `Monto cobrado en el año en el tramo ${title.toLowerCase()}.`
+          : `Monto de los documentos débito en el tramo ${bucket.label.toLowerCase()}.`,
+      },
+      render: (row) => {
+        const value = bucketAmount(row, bucket.key);
+        return value > 0 ? (
+          <span className="font-semibold tabular-nums text-on-surface">{formatReceivablesMoney(value, currency)}</span>
+        ) : (
+          <span className="text-outline">—</span>
+        );
+      },
+    };
+  });
 }
 
 export function ReceivablesSummaryTable({
@@ -134,8 +148,9 @@ export function ReceivablesSummaryTable({
   onToggle: (code: string) => void;
   showHelpRow: boolean;
 }) {
+  const isCollected = report.filtros.vista === 'cobrado';
   const columns = useMemo<Column<ReceivablesClientRow>[]>(() => {
-    const buckets = bucketColumns(currency);
+    const buckets = bucketColumns(currency, isCollected);
     return [
       {
         key: 'cliente',
@@ -183,15 +198,17 @@ export function ReceivablesSummaryTable({
       },
       {
         key: 'cartera',
-        header: 'Cartera bruta',
+        header: isCollected ? 'Cobrado año' : 'Cartera bruta',
         align: 'right',
         kind: 'metric',
         sortValue: (row) => row.cartera,
         help: {
           id: 'cartera',
-          title: 'Cartera bruta',
-          short: 'Deuda abierta',
-          what: 'Saldo de documentos débito abiertos, sin descontar adelantos.',
+          title: isCollected ? 'Cobrado este año' : 'Cartera bruta',
+          short: isCollected ? 'Total cobrado en el año' : 'Deuda abierta',
+          what: isCollected
+            ? 'Suma de todos los cobros aplicados a facturas en el año en curso.'
+            : 'Saldo de documentos débito abiertos, sin descontar adelantos.',
         },
         render: (row) =>
           row.cartera > 0 ? (
@@ -203,15 +220,17 @@ export function ReceivablesSummaryTable({
       ...buckets,
       {
         key: 'vencido',
-        header: 'Vencido',
+        header: isCollected ? 'Cobrado vencido' : 'Vencido',
         align: 'right',
         kind: 'metric',
         sortValue: (row) => row.vencido,
         help: {
           id: 'vencido',
-          title: 'Vencido',
-          short: 'Suma de los tramos',
-          what: 'Suma de los tramos con días vencidos mayores que cero.',
+          title: isCollected ? 'Cobrado con mora' : 'Vencido',
+          short: isCollected ? 'Pagado después de vencer' : 'Suma de los tramos',
+          what: isCollected
+            ? 'Suma de los cobros que se realizaron con días de atraso mayores que cero.'
+            : 'Suma de los tramos con días vencidos mayores que cero.',
         },
         render: (row) => (
           <span className={cx('font-bold tabular-nums', row.vencido > 0 ? 'text-error' : 'text-outline')}>
@@ -221,36 +240,40 @@ export function ReceivablesSummaryTable({
       },
       {
         key: 'aFavor',
-        header: 'A favor',
+        header: isCollected ? 'Cobrado hoy' : 'A favor',
         align: 'right',
         kind: 'metric',
         className: 'min-w-[112px]',
         sortValue: (row) => row.aFavor,
         help: {
           id: 'aFavor',
-          title: 'A favor',
-          short: 'Adelantos y notas de crédito',
-          what: 'Saldo de adelantos y notas de crédito; se resta para la cartera neta.',
+          title: isCollected ? 'Cobrado hoy' : 'A favor',
+          short: isCollected ? 'Abonos del día de hoy' : 'Adelantos y notas de crédito',
+          what: isCollected
+            ? 'Monto cobrado en la fecha de hoy para este cliente.'
+            : 'Saldo de adelantos y notas de crédito; se resta para la cartera neta.',
         },
         render: (row) => <MoneyCell value={row.aFavor} currency={currency} tone="success" />,
       },
       {
         key: 'pctVencido',
-        header: '% vencido',
+        header: isCollected ? '% con mora' : '% vencido',
         align: 'right',
         kind: 'metric',
         sortValue: (row) => row.pctVencido,
         help: {
           id: 'pctVencido',
-          title: '% vencido',
-          short: 'Participación de la mora',
-          what: 'Porcentaje de la cartera bruta que está vencida.',
+          title: isCollected ? '% cobrado con mora' : '% vencido',
+          short: isCollected ? 'Participación del cobro tardío' : 'Participación de la mora',
+          what: isCollected
+            ? 'Porcentaje de lo cobrado en el año que entró después de la fecha de vencimiento.'
+            : 'Porcentaje de la cartera bruta que está vencida.',
         },
         render: (row) => <OverdueBar pct={row.pctVencido} />,
       },
       {
         key: 'documentos',
-        header: 'Docs',
+        header: isCollected ? 'Cobros' : 'Docs',
         align: 'right',
         kind: 'field',
         sortValue: (row) => row.documentos,
@@ -258,7 +281,9 @@ export function ReceivablesSummaryTable({
           <span className="flex flex-col text-right">
             <span className="font-semibold tabular-nums text-on-surface">{row.documentos}</span>
             {row.vencidos > 0 && (
-              <span className="text-label-sm tabular-nums text-error">{row.vencidos} vencidos</span>
+              <span className="text-label-sm tabular-nums text-error">
+                {row.vencidos} {isCollected ? 'con mora' : 'vencidos'}
+              </span>
             )}
           </span>
         ),
@@ -301,17 +326,25 @@ export function ReceivablesSummaryTable({
       },
       {
         key: 'cobrado12m',
-        header: 'Cobrado 12 m',
+        header: isCollected ? 'Deuda actual' : 'Cobrado 12 m',
         align: 'right',
         kind: 'detail',
-        sortValue: (row) => row.cobrado12m,
+        sortValue: (row) => (isCollected ? row.neto : row.cobrado12m),
         help: {
           id: 'cobrado12m',
-          title: 'Cobrado 12 meses',
-          short: 'Abonos de los últimos 12 meses',
-          what: 'Abonos aplicados a facturas en los últimos 12 meses; no incluye adelantos ni notas de crédito.',
+          title: isCollected ? 'Deuda actual hoy' : 'Cobrado 12 meses',
+          short: isCollected ? 'Saldo pendiente hoy' : 'Abonos de los últimos 12 meses',
+          what: isCollected
+            ? 'Cartera abierta hoy en Profit para este cliente.'
+            : 'Abonos aplicados a facturas en los últimos 12 meses; no incluye adelantos ni notas de crédito.',
         },
-        render: (row) => <MoneyCell value={row.cobrado12m} currency={currency} tone="muted" />,
+        render: (row) => (
+          <MoneyCell
+            value={isCollected ? row.neto : row.cobrado12m}
+            currency={currency}
+            tone="muted"
+          />
+        ),
       },
       {
         key: 'pctCobranzaATiempo',
@@ -323,7 +356,7 @@ export function ReceivablesSummaryTable({
           id: 'pctCobranzaATiempo',
           title: '% de cobranza a tiempo',
           short: 'Cobrado antes del vencimiento',
-          what: 'Porcentaje del monto cobrado en 12 meses que se aplicó en la fecha de vencimiento o antes. Se pondera por monto.',
+          what: 'Porcentaje del monto cobrado que se aplicó en la fecha de vencimiento o antes. Se pondera por monto.',
         },
         render: (row) => <OnTimeBar pct={row.pctCobranzaATiempo} />,
       },
@@ -335,21 +368,20 @@ export function ReceivablesSummaryTable({
         render: (row) => (
           <button
             type="button"
-            onClick={() => onToggle(row.codigo)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle(row.codigo);
+            }}
             aria-expanded={expandedKey === row.codigo}
             className="inline-flex items-center gap-space-2xs whitespace-nowrap rounded-pill border border-outline-variant/50 px-2.5 py-1 text-label-md font-semibold text-primary-container transition-colors hover:bg-surface-container-low"
           >
-            {expandedKey === row.codigo ? (
-              <ChevronDown aria-hidden className="size-4" />
-            ) : (
-              <ChevronRight aria-hidden className="size-4" />
-            )}
-            {expandedKey === row.codigo ? 'Ocultar' : 'Documentos'}
+            <ChevronRight aria-hidden className="size-4" />
+            {isCollected ? 'Cobros' : 'Documentos'}
           </button>
         ),
       },
     ];
-  }, [currency, expandedKey, onToggle]);
+  }, [currency, expandedKey, onToggle, isCollected]);
 
   const totals = report.totals;
   const totalCols = columns.length;
@@ -357,7 +389,7 @@ export function ReceivablesSummaryTable({
   const footer = (
     <tr className="border-t border-outline-variant/40 bg-surface-container-low text-label-md font-bold">
       <td className="sticky left-0 z-[1] border-r border-outline-variant/25 bg-surface-container-low px-space-sm py-2.5 text-primary">
-        Total · {totals.clientes} con saldo
+        Total · {totals.clientes} {isCollected ? 'con cobros' : 'con saldo'}
       </td>
       <td className="px-space-sm py-2.5" />
       <td className="px-space-sm py-2.5" />
@@ -376,7 +408,9 @@ export function ReceivablesSummaryTable({
       <td className="px-space-sm py-2.5 text-right tabular-nums text-on-surface-variant">{totals.documentos}</td>
       <td className="px-space-sm py-2.5" />
       <td className="px-space-sm py-2.5 text-right tabular-nums text-on-surface-variant">{formatReceivablesMoney(totals.cobrado90, currency)}</td>
-      <td className="px-space-sm py-2.5 text-right tabular-nums text-on-surface-variant">{formatReceivablesMoney(totals.cobrado12m, currency)}</td>
+      <td className="px-space-sm py-2.5 text-right tabular-nums text-on-surface-variant">
+        {formatReceivablesMoney(isCollected ? totals.neto : totals.cobrado12m, currency)}
+      </td>
       <td className="px-space-sm py-2.5 text-right tabular-nums text-on-surface-variant">
         {totals.pctCobranzaATiempo === null ? '—' : formatPct(totals.pctCobranzaATiempo)}
       </td>
@@ -387,124 +421,219 @@ export function ReceivablesSummaryTable({
     </tr>
   );
 
+  const selectedClient = useMemo(
+    () => (expandedKey ? report.clientes.find((row) => row.codigo === expandedKey) ?? null : null),
+    [expandedKey, report.clientes],
+  );
+
   return (
-    <DataTable
-      columns={columns}
-      rows={report.clientes}
-      rowKey={(row) => row.codigo}
-      defaultSortKey="cartera"
-      defaultSortDir="desc"
-      maxHeightClass="md:max-h-[min(64vh,820px)]"
-      expandedKey={expandedKey}
-      onRowClick={(row) => onToggle(row.codigo)}
-      renderExpanded={(row) => <ClientDocumentsPanel report={report} currency={currency} client={row} />}
-      showHelpRow={showHelpRow}
-      footer={footer}
-      mobileSummary={
-        <span>
-          {totals.clientesConDeuda} con deuda · {formatReceivablesMoney(totals.cartera, currency)} bruto ·{' '}
-          {formatReceivablesMoney(totals.vencido, currency)} vencido
-        </span>
-      }
-      empty={
-        <EmptyState
-          icon={ReceiptText}
-          title="Sin cartera para estos filtros"
-          description="Prueba cambiando el cliente, el vendedor o la moneda; si desmarcas «Solo vencido» también aparecen los documentos por vencer."
+    <>
+      <DataTable
+        columns={columns}
+        rows={report.clientes}
+        rowKey={(row) => row.codigo}
+        defaultSortKey="cartera"
+        defaultSortDir="desc"
+        maxHeightClass="md:max-h-[min(64vh,820px)]"
+        onRowClick={(row) => onToggle(row.codigo)}
+        showHelpRow={showHelpRow}
+        footer={footer}
+        mobileSummary={
+          isCollected ? (
+            <span>
+              {totals.clientesConDeuda} con cobros · {formatReceivablesMoney(totals.cartera, currency)} cobrado ·{' '}
+              {formatReceivablesMoney(totals.porVencer, currency)} a tiempo
+            </span>
+          ) : (
+            <span>
+              {totals.clientesConDeuda} con deuda · {formatReceivablesMoney(totals.cartera, currency)} bruto ·{' '}
+              {formatReceivablesMoney(totals.vencido, currency)} vencido
+            </span>
+          )
+        }
+        empty={
+          <EmptyState
+            icon={ReceiptText}
+            title={isCollected ? 'Sin cobros en el año para estos filtros' : 'Sin cartera para estos filtros'}
+            description={
+              isCollected
+                ? 'Prueba cambiando el cliente, el vendedor o el rango de fechas de cobro.'
+                : 'Prueba cambiando el cliente, el vendedor o la moneda; si desmarcas «Solo vencido» también aparecen los documentos por vencer.'
+            }
+          />
+        }
+      />
+      {selectedClient && (
+        <ClientDocumentsModal
+          report={report}
+          currency={currency}
+          client={selectedClient}
+          onClose={() => onToggle(selectedClient.codigo)}
         />
-      }
-    />
+      )}
+    </>
   );
 }
 
-function ClientDocumentsPanel({
+function ClientDocumentsModal({
   report,
   currency,
   client,
+  onClose,
 }: {
   report: ReceivablesResponse;
   currency: ReceivablesCurrency;
   client: ReceivablesClientRow;
+  onClose: () => void;
 }) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const isCollected = report.filtros.vista === 'cobrado';
   const docs = report.documentos.filter((doc) => doc.clienteCodigo === client.codigo);
-  const meta = [
-    `Cartera ${formatReceivablesMoney(client.cartera, currency)}`,
-    `A favor ${formatReceivablesMoney(client.aFavor, currency)}`,
-    `Neto ${formatReceivablesMoney(client.neto, currency)}`,
-    `Cobrado 12 m ${formatReceivablesMoney(client.cobrado12m, currency)}`,
-    client.pctCobranzaATiempo !== null ? `${formatPct(client.pctCobranzaATiempo)} a tiempo` : null,
-    client.plazoPago !== null && client.plazoPago > 0 ? `Plazo ${client.plazoPago} d` : null,
-    currency === 'USD' && client.limiteCredito !== null && client.limiteCredito > 0
-      ? `Límite USD ${formatReceivablesMoney(client.limiteCredito, 'USD')}`
-      : null,
-  ]
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    closeRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
+  const meta = (
+    isCollected
+      ? [
+          `Cobrado este año ${formatReceivablesMoney(client.cartera, currency)}`,
+          `Cobrado hoy ${formatReceivablesMoney(client.aFavor, currency)}`,
+          `A tiempo ${formatReceivablesMoney(client.porVencer, currency)}`,
+          `Con mora ${formatReceivablesMoney(client.vencido, currency)}`,
+          client.pctCobranzaATiempo !== null ? `${formatPct(client.pctCobranzaATiempo)} a tiempo` : null,
+          `Deuda actual ${formatReceivablesMoney(client.neto, currency)}`,
+        ]
+      : [
+          `Cartera ${formatReceivablesMoney(client.cartera, currency)}`,
+          `A favor ${formatReceivablesMoney(client.aFavor, currency)}`,
+          `Neto ${formatReceivablesMoney(client.neto, currency)}`,
+          `Cobrado 12 m ${formatReceivablesMoney(client.cobrado12m, currency)}`,
+          client.pctCobranzaATiempo !== null ? `${formatPct(client.pctCobranzaATiempo)} a tiempo` : null,
+          client.plazoPago !== null && client.plazoPago > 0 ? `Plazo ${client.plazoPago} d` : null,
+          currency === 'USD' && client.limiteCredito !== null && client.limiteCredito > 0
+            ? `Límite USD ${formatReceivablesMoney(client.limiteCredito, 'USD')}`
+            : null,
+        ]
+  )
     .filter(Boolean)
     .join(' · ');
 
   return (
-    <div className="flex flex-col gap-space-sm">
-      <div className="flex flex-wrap items-center justify-between gap-space-sm">
-        <p className="text-label-md font-semibold text-primary">
-          {client.nombre} <span className="font-normal text-on-surface-variant">· {client.codigo}</span>
-        </p>
-        <p className="text-label-sm text-on-surface-variant">{meta}</p>
-      </div>
-      {docs.length === 0 ? (
-        <p className="rounded-lg bg-surface-container px-space-md py-space-sm text-body-md text-on-surface-variant">
-          No hay documentos débito en la lista actual. Si el cliente tiene adelantos, el saldo a favor está en el
-          resumen.
-        </p>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-outline-variant/30 bg-surface-container-lowest">
-          <table className="w-full min-w-[720px] border-collapse text-label-md">
-            <thead>
-              <tr className="border-b border-outline-variant/30 text-left text-label-sm uppercase tracking-wide text-outline">
-                <th className="px-space-sm py-2">Tipo</th>
-                <th className="px-space-sm py-2">Nro doc</th>
-                <th className="px-space-sm py-2">Emisión</th>
-                <th className="px-space-sm py-2">Vencimiento</th>
-                <th className="px-space-sm py-2 text-right">Días</th>
-                <th className="px-space-sm py-2">Tramo</th>
-                <th className="px-space-sm py-2 text-right">Saldo</th>
-                <th className="px-space-sm py-2 text-right">Monto original</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-outline-variant/20">
-              {docs.map((doc) => (
-                <tr key={`${doc.tipoDoc}-${doc.nroDoc}`}>
-                  <td className="px-space-sm py-2">
-                    <Badge tone={doc.esCredito ? 'success' : doc.tipoDoc === 'FACT' ? 'primary' : 'muted'}>
-                      {doc.tipoDoc}
-                    </Badge>
-                  </td>
-                  <td className="px-space-sm py-2 font-semibold tabular-nums text-primary">{doc.nroDoc}</td>
-                  <td className="px-space-sm py-2 tabular-nums text-on-surface-variant">{formatStatementDate(doc.fechaEmision)}</td>
-                  <td className="px-space-sm py-2 tabular-nums text-on-surface-variant">{formatStatementDate(doc.fechaVencimiento)}</td>
-                  <td className="px-space-sm py-2 text-right tabular-nums">
-                    {doc.esCredito ? '—' : formatDays(doc.diasVencimiento)}
-                  </td>
-                  <td className="px-space-sm py-2">
-                    {doc.esCredito ? (
-                      <Badge tone="success">A favor</Badge>
-                    ) : doc.tramo ? (
-                      <BucketBadge bucket={doc.tramo} />
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td className={cx('px-space-sm py-2 text-right font-semibold tabular-nums', doc.esCredito ? 'text-secondary' : 'text-on-surface')}>
-                    {doc.esCredito ? '-' : ''}
-                    {formatReceivablesMoney(doc.saldo, currency)}
-                  </td>
-                  <td className="px-space-sm py-2 text-right tabular-nums text-on-surface-variant">
-                    {doc.montoOriginal === null ? '—' : formatReceivablesMoney(doc.montoOriginal, currency)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-on-surface/40 p-space-md backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cxc-client-modal-title"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-outline-variant/40 bg-surface-container-lowest shadow-elevated">
+        <div className="flex items-start justify-between gap-space-md border-b border-outline-variant/30 px-space-lg py-space-md">
+          <div className="min-w-0">
+            <h2 id="cxc-client-modal-title" className="truncate text-title-md font-bold text-primary">
+              {client.nombre}{' '}
+              <span className="font-normal text-on-surface-variant">· {client.codigo}</span>
+            </h2>
+            <p className="mt-1 text-label-sm text-on-surface-variant">
+              {client.vendedor} · {clientMeta(client)}
+            </p>
+            <p className="mt-1 text-label-sm font-medium text-on-surface">{meta}</p>
+          </div>
+          <button
+            ref={closeRef}
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar detalle del cliente"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-outline-variant/40 text-on-surface-variant transition-colors hover:bg-surface-container-low hover:text-primary"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
         </div>
-      )}
+
+        <div className="flex-1 overflow-y-auto p-space-lg">
+          {docs.length === 0 ? (
+            <p className="rounded-lg bg-surface-container px-space-md py-space-sm text-body-md text-on-surface-variant">
+              {isCollected
+                ? 'No hay cobros aplicados a facturas en el año para los filtros actuales.'
+                : 'No hay documentos débito en la lista actual. Si el cliente tiene adelantos, el saldo a favor está en el resumen.'}
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-outline-variant/30 bg-surface-container-lowest">
+              <table className="w-full min-w-[720px] border-collapse text-label-md">
+                <thead className="sticky top-0 z-[1] bg-surface-container-low">
+                  <tr className="border-b border-outline-variant/30 text-left text-label-sm uppercase tracking-wide text-outline">
+                    {isCollected && <th className="px-space-sm py-2">Recibo</th>}
+                    <th className="px-space-sm py-2">Tipo</th>
+                    <th className="px-space-sm py-2">Nro doc</th>
+                    <th className="px-space-sm py-2">Emisión</th>
+                    <th className="px-space-sm py-2">Vencimiento</th>
+                    {isCollected && <th className="px-space-sm py-2">Fecha cobro</th>}
+                    <th className="px-space-sm py-2 text-right">{isCollected ? 'Días al cobrar' : 'Días'}</th>
+                    <th className="px-space-sm py-2">Tramo</th>
+                    <th className="px-space-sm py-2 text-right">{isCollected ? 'Monto cobrado' : 'Saldo'}</th>
+                    <th className="px-space-sm py-2 text-right">Monto original</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-outline-variant/20">
+                  {docs.map((doc, idx) => (
+                    <tr key={`${doc.nroRecibo ?? idx}-${doc.tipoDoc}-${doc.nroDoc}`} className="hover:bg-surface-container-low/50">
+                      {isCollected && (
+                        <td className="px-space-sm py-2 font-semibold tabular-nums text-on-surface">
+                          {doc.nroRecibo ?? '—'}
+                        </td>
+                      )}
+                      <td className="px-space-sm py-2">
+                        <Badge tone={doc.esCredito ? 'success' : doc.tipoDoc === 'FACT' ? 'primary' : 'muted'}>
+                          {doc.tipoDoc}
+                        </Badge>
+                      </td>
+                      <td className="px-space-sm py-2 font-semibold tabular-nums text-primary">{doc.nroDoc}</td>
+                      <td className="px-space-sm py-2 tabular-nums text-on-surface-variant">{formatStatementDate(doc.fechaEmision)}</td>
+                      <td className="px-space-sm py-2 tabular-nums text-on-surface-variant">{formatStatementDate(doc.fechaVencimiento)}</td>
+                      {isCollected && (
+                        <td className="px-space-sm py-2 font-semibold tabular-nums text-on-surface">
+                          {formatStatementDate(doc.fechaCobro ?? null)}
+                        </td>
+                      )}
+                      <td className="px-space-sm py-2 text-right tabular-nums">
+                        {doc.esCredito ? '—' : formatDays(doc.diasVencimiento)}
+                      </td>
+                      <td className="px-space-sm py-2">
+                        {doc.esCredito ? (
+                          <Badge tone="success">A favor</Badge>
+                        ) : doc.tramo ? (
+                          <BucketBadge bucket={doc.tramo} isCollected={isCollected} />
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className={cx('px-space-sm py-2 text-right font-semibold tabular-nums', doc.esCredito ? 'text-secondary' : 'text-on-surface')}>
+                        {doc.esCredito ? '-' : ''}
+                        {formatReceivablesMoney(doc.saldo, currency)}
+                      </td>
+                      <td className="px-space-sm py-2 text-right tabular-nums text-on-surface-variant">
+                        {doc.montoOriginal === null ? '—' : formatReceivablesMoney(doc.montoOriginal, currency)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -518,10 +647,11 @@ export function ReceivablesDocumentsTable({
   currency: ReceivablesCurrency;
   showHelpRow: boolean;
 }) {
+  const isCollected = report.filtros.vista === 'cobrado';
   const columns = useMemo<Column<ReceivablesDocumentRow>[]>(() => {
     const bucketCols: Column<ReceivablesDocumentRow>[] = RECEIVABLES_BUCKETS.map((bucket) => ({
       key: `doc-${bucket.key}`,
-      header: bucket.short,
+      header: isCollected && bucket.key === 'POR_VENCER' ? 'A tiempo' : bucket.short,
       align: 'right',
       kind: 'detail',
       className: 'min-w-[88px]',
@@ -533,6 +663,36 @@ export function ReceivablesDocumentsTable({
           <span className="text-outline">—</span>
         ),
     }));
+
+    const reciboCol: Column<ReceivablesDocumentRow>[] = isCollected
+      ? [
+          {
+            key: 'nroRecibo',
+            header: 'Recibo',
+            kind: 'field',
+            sortValue: (row) => row.nroRecibo ?? 0,
+            render: (row) => (
+              <span className="font-semibold tabular-nums text-on-surface">{row.nroRecibo ?? '—'}</span>
+            ),
+          },
+        ]
+      : [];
+
+    const cobroCol: Column<ReceivablesDocumentRow>[] = isCollected
+      ? [
+          {
+            key: 'fechaCobro',
+            header: 'Fecha cobro',
+            kind: 'field',
+            sortValue: (row) => row.fechaCobro ?? '',
+            render: (row) => (
+              <span className="font-semibold tabular-nums text-on-surface">
+                {formatStatementDate(row.fechaCobro ?? null)}
+              </span>
+            ),
+          },
+        ]
+      : [];
 
     return [
       {
@@ -547,6 +707,7 @@ export function ReceivablesDocumentsTable({
           </span>
         ),
       },
+      ...reciboCol,
       {
         key: 'tipoDoc',
         header: 'Tipo Doc',
@@ -579,9 +740,10 @@ export function ReceivablesDocumentsTable({
         sortValue: (row) => row.fechaVencimiento ?? '',
         render: (row) => <span className="tabular-nums">{formatStatementDate(row.fechaVencimiento)}</span>,
       },
+      ...cobroCol,
       {
         key: 'dias',
-        header: 'Días',
+        header: isCollected ? 'Días al cobrar' : 'Días',
         align: 'right',
         kind: 'status',
         sortValue: (row) => (row.esCredito ? -99999 : row.diasVencimiento),
@@ -601,7 +763,7 @@ export function ReceivablesDocumentsTable({
       },
       {
         key: 'saldo',
-        header: 'Saldo',
+        header: isCollected ? 'Monto cobrado' : 'Saldo',
         align: 'right',
         kind: 'metric',
         sortValue: (row) => row.saldo,
@@ -621,7 +783,7 @@ export function ReceivablesDocumentsTable({
           row.esCredito ? (
             <Badge tone="success">A favor</Badge>
           ) : row.tramo ? (
-            <BucketBadge bucket={row.tramo} />
+            <BucketBadge bucket={row.tramo} isCollected={isCollected} />
           ) : (
             <span className="text-outline">—</span>
           ),
@@ -629,7 +791,7 @@ export function ReceivablesDocumentsTable({
       ...bucketCols,
       {
         key: 'vencido',
-        header: 'Vencido',
+        header: isCollected ? 'Cobrado con mora' : 'Vencido',
         align: 'right',
         kind: 'metric',
         sortValue: (row) => (row.esCredito || row.diasVencimiento <= 0 ? 0 : row.saldo),
@@ -664,27 +826,32 @@ export function ReceivablesDocumentsTable({
         ),
       },
     ];
-  }, [currency]);
+  }, [currency, isCollected]);
 
   return (
     <DataTable
       columns={columns}
       rows={report.documentos}
-      rowKey={(row) => `${row.clienteCodigo}-${row.tipoDoc}-${row.nroDoc}`}
+      rowKey={(row) => `${row.clienteCodigo}-${row.nroRecibo ?? ''}-${row.tipoDoc}-${row.nroDoc}`}
       defaultSortKey="dias"
       defaultSortDir="desc"
       maxHeightClass="md:max-h-[min(66vh,840px)]"
       showHelpRow={showHelpRow}
       mobileSummary={
         <span>
-          {report.documentos.length} documento(s) · {formatReceivablesMoney(report.totals.cartera, currency)} cartera
+          {report.documentos.length} {isCollected ? 'cobro(s)' : 'documento(s)'} ·{' '}
+          {formatReceivablesMoney(report.totals.cartera, currency)} {isCollected ? 'cobrado' : 'cartera'}
         </span>
       }
       empty={
         <EmptyState
           icon={ReceiptText}
-          title="Sin documentos para estos filtros"
-          description="Cambia la búsqueda o el vendedor; si esperabas ver adelantos, activa «Incluir a favor»."
+          title={isCollected ? 'Sin cobros para estos filtros' : 'Sin documentos para estos filtros'}
+          description={
+            isCollected
+              ? 'Cambia la búsqueda, el vendedor o el rango de fechas de cobro.'
+              : 'Cambia la búsqueda o el vendedor; si esperabas ver adelantos, activa «Incluir a favor».'
+          }
         />
       }
     />

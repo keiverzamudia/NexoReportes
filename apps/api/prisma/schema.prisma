@@ -237,9 +237,10 @@ model SalesOrder {
   orderDate        DateTime?
   requestedDate    DateTime?
   // ABIERTO | NOTA_ENTREGA | NOTA_PARCIAL | CERRADO | CANCELADO | DESCONOCIDO
-  // `NOTA_ENTREGA` es terminal: el pedido salió de la cartera porque una nota
-  // real de Profit cubrió todas sus cantidades. `NOTA_PARCIAL` indica que la
-  // nota existe pero dejó líneas/cantidades sin cubrir.
+  // `status` es clasificación comercial (auditoría/historial); la VISIBILIDAD
+  // en la cartera la define `isActive`, que el sync deriva de la vista de
+  // Profit: si Profit devuelve el pedido con pendiente, se ve aunque su estado
+  // diga NOTA_ENTREGA. `NOTA_PARCIAL` conserva el saldo pendiente visible.
   status           String    @default("ABIERTO")
   statusRaw        String?
   authorized       Boolean?

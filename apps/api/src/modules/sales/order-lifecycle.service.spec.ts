@@ -109,6 +109,10 @@ type NoteFixture = {
   nota: string;
   coArt: string;
   qty: number;
+  /** Fecha de la nota en Profit (yyyy-MM-dd). Sin dato = no se filtra. */
+  fecha?: string;
+  /** Cliente de la nota en Profit. Sin dato = no se filtra. */
+  cliente?: string;
 };
 
 type PedidoFixture = {
@@ -117,6 +121,8 @@ type PedidoFixture = {
   coArt: string;
   qty: number;
   solicitudes?: number;
+  fecha?: string;
+  cliente?: string;
 };
 
 type AdapterInput = {
@@ -178,6 +184,8 @@ function adapterFor(input: AdapterInput) {
             co_art: row.coArt,
             qty: row.qty,
             pedido_solicitudes: row.solicitudes ?? 1,
+            pedido_fecha: row.fecha ?? null,
+            pedido_cli: row.cliente ?? null,
           }));
       }
       if (sql.includes('order_lifecycle_notes')) {
@@ -198,6 +206,8 @@ function adapterFor(input: AdapterInput) {
             nota: row.nota,
             co_art: row.coArt,
             qty: row.qty,
+            nota_fecha: row.fecha ?? null,
+            nota_cli: row.cliente ?? null,
           }));
       }
       return [];
@@ -241,7 +251,7 @@ describe('OrderLifecycleService', () => {
     expect(run.closed).toBe(1);
     expect(prisma.orders[0]).toMatchObject({
       status: 'NOTA_ENTREGA',
-      isActive: false,
+      isActive: true,
       closedReason: 'NOTA_ENTREGA',
       billingStatus: 'FACTURADO_ASUMIDO',
       notaEntregaRefs: JSON.stringify(['N1']),
@@ -503,6 +513,114 @@ describe('OrderLifecycleService', () => {
       status: 'NOTA_ENTREGA',
       notaEntregaRefs: JSON.stringify(['N1']),
     });
+    expect(prisma.events).toHaveLength(0);
+  });
+
+  // Regresión del cierre masivo del 01/12/2026: los números de documento se
+  // repiten entre ejercicios y una nota de 2022 cerraba un pedido de 2026.
+  it('no cierra con una nota de otro ejercicio (mismo número, fecha anterior)', async () => {
+    const prisma = createFakePrisma();
+    prisma.orders.push(seedOrder());
+    const svc = service(
+      prisma,
+      adapterFor({
+        headers: { '1001': { status: '0' } },
+        pending: { '1001': 10 },
+        lines: { '1001': { AB: 10 } },
+        notes: [{ solicitud: '1001', nota: '6992', coArt: 'AB', qty: 10, fecha: '2022-01-11', cliente: 'C1' }],
+      }),
+    );
+
+    const run = await svc.reconcile({ dryRun: false });
+    expect(run.closed).toBe(0);
+    expect(prisma.orders[0]).toMatchObject({ status: 'ABIERTO', isActive: true });
+    expect(prisma.events).toHaveLength(0);
+  });
+
+  it('no cierra con una nota de otro cliente (mismo número)', async () => {
+    const prisma = createFakePrisma();
+    prisma.orders.push(seedOrder());
+    const svc = service(
+      prisma,
+      adapterFor({
+        headers: { '1001': { status: '0' } },
+        pending: { '1001': 10 },
+        lines: { '1001': { AB: 10 } },
+        notes: [{ solicitud: '1001', nota: 'N1', coArt: 'AB', qty: 10, fecha: '2026-10-02', cliente: 'OTRO' }],
+      }),
+    );
+
+    const run = await svc.reconcile({ dryRun: false });
+    expect(run.closed).toBe(0);
+    expect(prisma.orders[0]).toMatchObject({ status: 'ABIERTO' });
+  });
+
+  it('sí cierra con una nota del mismo cliente y fecha posterior al pedido', async () => {
+    const prisma = createFakePrisma();
+    prisma.orders.push(seedOrder());
+    const svc = service(
+      prisma,
+      adapterFor({
+        headers: { '1001': { status: '2' } },
+        pending: { '1001': 0 },
+        lines: { '1001': { AB: 10 } },
+        notes: [{ solicitud: '1001', nota: 'N1', coArt: 'AB', qty: 10, fecha: '2026-10-10', cliente: 'C1' }],
+      }),
+    );
+
+    const run = await svc.reconcile({ dryRun: false });
+    expect(run.closed).toBe(1);
+    expect(prisma.orders[0]).toMatchObject({ status: 'NOTA_ENTREGA', isActive: true });
+  });
+
+  it('no declara nota completa si Profit todavía muestra pendiente', async () => {
+    const prisma = createFakePrisma();
+    prisma.orders.push(seedOrder());
+    const svc = service(
+      prisma,
+      adapterFor({
+        headers: { '1001': { status: '0' } },
+        pending: { '1001': 5 },
+        lines: { '1001': { AB: 10 } },
+        notes: [{ solicitud: '1001', nota: 'N1', coArt: 'AB', qty: 10, fecha: '2026-10-10', cliente: 'C1' }],
+      }),
+    );
+
+    const run = await svc.reconcile({ dryRun: false });
+    expect(run.closed).toBe(0);
+    expect(run.review).toBe(1);
+    expect(prisma.orders[0]).toMatchObject({ status: 'ABIERTO', reviewReason: 'NOTA_COMPLETA_CON_PENDIENTE' });
+  });
+
+  it('bloquea un cierre masivo y no escribe nada', async () => {
+    const prisma = createFakePrisma();
+    const orders = Array.from({ length: 22 }, (_, index) => {
+      const number = String(3000 + index);
+      return seedOrder({ id: `o-${number}`, externalNumber: number, customerCode: `C${index}` });
+    });
+    prisma.orders.push(...orders);
+    const svc = service(
+      prisma,
+      adapterFor({
+        headers: Object.fromEntries(orders.map((order) => [order.externalNumber, { status: '2' }])),
+        pending: Object.fromEntries(orders.map((order) => [order.externalNumber, 0])),
+        lines: Object.fromEntries(orders.map((order) => [order.externalNumber, { AB: 10 }])),
+        notes: orders.map((order, index) => ({
+          solicitud: order.externalNumber,
+          nota: `N${index}`,
+          coArt: 'AB',
+          qty: 10,
+          fecha: '2026-10-10',
+          cliente: `C${index}`,
+        })),
+      }),
+    );
+
+    const run = await svc.reconcile({ dryRun: false });
+    expect(run.status).toBe('ERROR');
+    expect(run.closed).toBe(0);
+    expect(run.errorDetail).toContain('Cierre masivo bloqueado');
+    expect(prisma.orders.every((order) => order.status === 'ABIERTO')).toBe(true);
     expect(prisma.events).toHaveLength(0);
   });
 });

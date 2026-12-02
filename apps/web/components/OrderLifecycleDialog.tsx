@@ -8,7 +8,7 @@
 // y reabrir un pedido si Profit lo cerró por error.
 // ============================================================
 
-import type { OrderLifecycleEvent, OrderLifecycleStatus } from '@nexo/contracts';
+import type { OrderLifecycleEvent, OrderLifecycleStatus, OrderReconciliationRun } from '@nexo/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, FileText, Loader2, RefreshCw, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -93,6 +93,7 @@ export function OrderLifecycleDialog({ open, onClose, onChanged }: OrderLifecycl
   const [reopenId, setReopenId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [includeClosed, setIncludeClosed] = useState(false);
+  const [force, setForce] = useState(false);
   const [noteTarget, setNoteTarget] = useState<{ id: string; number: string } | null>(null);
   const noteOpenRef = useRef(false);
   const closeNote = useCallback(() => setNoteTarget(null), []);
@@ -115,6 +116,7 @@ export function OrderLifecycleDialog({ open, onClose, onChanged }: OrderLifecycl
     setReopenId(null);
     setReason('');
     setIncludeClosed(false);
+    setForce(false);
     setNoteTarget(null);
     const onKeyDown = (event: KeyboardEvent) => {
       // El modal de la nota tiene su propio Escape: no cerrar el panel debajo.
@@ -136,10 +138,12 @@ export function OrderLifecycleDialog({ open, onClose, onChanged }: OrderLifecycl
     setBusy(dryRun ? 'dry' : 'run');
     setActionError(null);
     try {
-      await apiFetch('/orders/lifecycle/reconcile', {
+      const result = await apiFetch<OrderReconciliationRun>('/orders/lifecycle/reconcile', {
         method: 'POST',
-        body: JSON.stringify({ dryRun, includeClosed }),
+        body: JSON.stringify({ dryRun, includeClosed, force }),
       });
+      // El freno de cierre masivo responde 200 con la corrida en ERROR.
+      if (result.status === 'ERROR' && result.errorDetail) setActionError(result.errorDetail);
       await queryClient.invalidateQueries({ queryKey: ['order-lifecycle'] });
       await queryClient.invalidateQueries({ queryKey: ['orders-grouped'] });
       await queryClient.invalidateQueries({ queryKey: ['scenario-draft'] });
@@ -294,6 +298,18 @@ export function OrderLifecycleDialog({ open, onClose, onChanged }: OrderLifecycl
                     className="size-4 accent-[var(--color-primary-container)]"
                   />
                   Revalidar cierres anteriores
+                </label>
+                <label
+                  className="flex h-9 cursor-pointer items-center gap-space-xs rounded-pill border border-warning/40 px-space-md font-semibold text-label-md text-warning transition-colors hover:bg-warning/10"
+                  title="Salta el freno que bloquea cierres masivos. Úsalo solo después de revisar la evidencia de las notas."
+                >
+                  <input
+                    type="checkbox"
+                    checked={force}
+                    onChange={(input) => setForce(input.target.checked)}
+                    className="size-4 accent-[var(--color-warning)]"
+                  />
+                  Forzar cierre masivo
                 </label>
                 {lastRun?.dryRun && <Badge tone="warning" dot>última fue simulacro</Badge>}
               </div>

@@ -39,7 +39,6 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { CustomerInsightsModal } from '../../../components/CustomerInsightsModal';
-import { CustomerStatementDialog } from '../../../components/CustomerStatementDialog';
 import { EChart } from '../../../components/EChart';
 import { PedidosDenied, PedidosTabs } from '../../../components/PedidosTabs';
 import { AppNav, LoginScreen } from '../../../components/shell';
@@ -132,7 +131,6 @@ export default function PedidosVentasPage() {
   const [sort, setSort] = useState<SalesAnalyticsSort>('kg_desc');
   const [q, setQ] = useState('');
   const [insightsCustomer, setInsightsCustomer] = useState<Customer | null>(null);
-  const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
   const [exporting, setExporting] = useState(false);
   const greeting = useGreeting();
 
@@ -1139,19 +1137,7 @@ export default function PedidosVentasPage() {
         open={insightsCustomer !== null}
         customer={insightsCustomer}
         onClose={() => setInsightsCustomer(null)}
-        onOpenStatement={(customer) => {
-          setInsightsCustomer(null);
-          setStatementCustomer(customer);
-        }}
       />
-
-      {statementCustomer && (
-        <CustomerStatementDialog
-          open
-          customer={statementCustomer}
-          onClose={() => setStatementCustomer(null)}
-        />
-      )}
     </>
   );
 }

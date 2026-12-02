@@ -47,11 +47,16 @@ type Candidate = Pick<
   | 'externalNumber'
   | 'customerCode'
   | 'customerName'
+  | 'orderDate'
   | 'isActive'
   | 'status'
   | 'statusRaw'
   | 'closedReason'
 >;
+
+// Contexto del pedido para validar que una nota/pedido de Profit corresponde a
+// ESTE documento y no a otro que reutilizó el número años atrás.
+type OrderContext = { day: string | null; client: string | null };
 
 type OrderWithLines = SalesOrder & { lines: Pick<SalesOrderLine, 'pendingQty'>[] };
 
@@ -90,6 +95,15 @@ type Classification = CloseResult | { kind: 'review'; reason: string } | { kind:
 
 const TERMINAL = ['NOTA_ENTREGA', 'NOTA_PARCIAL', 'CERRADO', 'CANCELADO'];
 const QUANTITY_EPSILON = 0.0001;
+// Una nota de entrega no puede ser anterior al pedido ni aparecer más de un año
+// después. Los números de documento de Profit se repiten entre ejercicios
+// (la nota 6992 de 2022 no es la del pedido 7106 de 2026): sin esta ventana la
+// reconciliación cerraba pedidos con notas de otro año.
+const NOTE_MAX_DAYS_AFTER_ORDER = 400;
+// Freno de seguridad: un cierre automático que afecta a más de este porcentaje
+// de la cartera (o a más de N pedidos) se bloquea y queda para revisión humana.
+const MASS_CLOSE_MIN_ORDERS = 10;
+const MASS_CLOSE_RATIO = 0.25;
 const EMPTY_FULFILLMENT: Fulfillment = {
   orderedLines: 0,
   orderedQty: 0,
@@ -139,6 +153,21 @@ function number(value: unknown): number {
 function text(value: unknown): string {
   if (value === null || value === undefined) return '';
   return String(value).trim();
+}
+
+// Día (yyyy-MM-dd) de una fecha de Profit/Prisma, sin depender de la zona
+// horaria: las fechas de negocio se comparan por día.
+function dayKey(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const date = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+function addDays(day: string, days: number): string {
+  const date = new Date(`${day}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
 
 function addQuantity(
@@ -216,6 +245,7 @@ export class OrderLifecycleService {
           externalNumber: true,
           customerCode: true,
           customerName: true,
+          orderDate: true,
           isActive: true,
           status: true,
           statusRaw: true,
@@ -225,62 +255,117 @@ export class OrderLifecycleService {
       });
 
       const batchSize = this.config.get<number>('orderLifecycle.batchSize') ?? 200;
+      const contexts = new Map<string, OrderContext>();
+      for (const order of orders) {
+        contexts.set(order.externalNumber, {
+          day: dayKey(order.orderDate),
+          client: text(order.customerCode) || null,
+        });
+      }
 
+      // Fase 1: clasificar SIN escribir. Así el freno de cierre masivo puede
+      // abortar la corrida antes de tocar un solo pedido.
+      const decisions: Array<{ order: (typeof orders)[number]; result: Classification }> = [];
       for (let index = 0; index < orders.length; index += batchSize) {
         const chunk = orders.slice(index, index + batchSize);
         try {
-          checked += chunk.length;
           const numbers = chunk.map((order) => order.externalNumber);
           const [headers, pendings, fulfillments] = await Promise.all([
             this.readHeaders(numbers),
             this.readPending(numbers),
-            this.readFulfillment(numbers),
+            this.readFulfillment(numbers, contexts),
           ]);
-
-          if (!dryRun) {
-            await this.prisma.salesOrder.updateMany({
-              where: { id: { in: chunk.map((order) => order.id) } },
-              data: { lastCheckedAt: now, reviewReason: null },
-            });
-          }
-
+          checked += chunk.length;
           for (const order of chunk) {
             const header = headers.get(order.externalNumber);
             const pending = pendings.get(order.externalNumber);
             const fulfillment = fulfillments.get(order.externalNumber);
-            const result = this.classify(order, header, pending, fulfillment);
-            if (result.kind === 'close') {
-              if (includeClosed) {
-                // Revalidación: solo cuentan los pedidos cuya clasificación
-                // cambió. Los que ya eran correctos se actualizan (refs y
-                // evidencia) pero no generan un evento nuevo.
-                const changed = await this.reclassifyClosed(order, result, input.actor, dryRun);
-                if (!changed) continue;
-              } else if (!dryRun) {
-                await this.closeOrder(order, result, input.actor);
-              }
-              if (result.toStatus === 'CANCELADO') canceled += 1;
-              else closed += 1;
-              closedOrders.push({ orderNumber: order.externalNumber, reason: result.reason });
-            } else if (result.kind === 'review' && !includeClosed) {
-              review += 1;
-              if (!dryRun) {
-                await this.prisma.salesOrder.update({
-                  where: { id: order.id },
-                  data: { reviewReason: result.reason },
-                });
-              }
-            }
+            decisions.push({ order, result: this.classify(order, header, pending, fulfillment) });
           }
         } catch (error) {
           // Un lote fallido no tumba la corrida: se registra y se sigue con el
-          // siguiente. Los cierres ya confirmados se conservan.
+          // siguiente.
           errorsCount += 1;
           this.logger.warn(
             `Lote de reconciliación falló (${chunk.length} pedidos): ${
               error instanceof Error ? error.message : 'Error desconocido'
             }`,
           );
+        }
+      }
+
+      // Fase 2: freno de seguridad. Un cierre que se lleva una parte grande de
+      // la cartera casi siempre es un cruce equivocado (números de documento de
+      // otro ejercicio). Se bloquea salvo que un humano lo fuerce.
+      const closings = decisions.filter((decision) => decision.result.kind === 'close');
+      const closeLimit = Math.max(MASS_CLOSE_MIN_ORDERS, Math.ceil(checked * MASS_CLOSE_RATIO));
+      if (!dryRun && !input.force && closings.length > closeLimit) {
+        const message =
+          `Cierre masivo bloqueado: ${closings.length} de ${checked} pedidos (límite ${closeLimit}). ` +
+          'Revisa la evidencia y vuelve a ejecutar con «Forzar cierre» si corresponde.';
+        const blocked = await this.prisma.orderReconciliationRun.update({
+          where: { id: run.id },
+          data: {
+            status: 'ERROR',
+            finishedAt: new Date(),
+            checked,
+            closed: 0,
+            canceled: 0,
+            review: decisions.filter((decision) => decision.result.kind === 'review').length,
+            errorsCount: errorsCount + 1,
+            errorDetail: message,
+          },
+        });
+        await this.audit.record({
+          actorId: input.actor?.id ?? null,
+          actorEmail: input.actor?.code ?? null,
+          action: 'ORDER_RECONCILE_RUN',
+          entityType: 'OrderReconciliationRun',
+          entityId: run.id,
+          context: {
+            trigger,
+            dryRun,
+            includeClosed,
+            checked,
+            blocked: true,
+            wouldClose: closings.length,
+            closeLimit,
+          },
+        });
+        this.logger.error(`Reconciliación de pedidos bloqueada: ${message}`);
+        return this.toRun(blocked);
+      }
+
+      // Fase 3: aplicar las decisiones ya validadas.
+      if (!dryRun && decisions.length > 0) {
+        await this.prisma.salesOrder.updateMany({
+          where: { id: { in: decisions.map((decision) => decision.order.id) } },
+          data: { lastCheckedAt: now, reviewReason: null },
+        });
+      }
+
+      for (const { order, result } of decisions) {
+        if (result.kind === 'close') {
+          if (includeClosed) {
+            // Revalidación: solo cuentan los pedidos cuya clasificación
+            // cambió. Los que ya eran correctos se actualizan (refs y
+            // evidencia) pero no generan un evento nuevo.
+            const changed = await this.reclassifyClosed(order, result, input.actor, dryRun);
+            if (!changed) continue;
+          } else if (!dryRun) {
+            await this.closeOrder(order, result, input.actor);
+          }
+          if (result.toStatus === 'CANCELADO') canceled += 1;
+          else closed += 1;
+          closedOrders.push({ orderNumber: order.externalNumber, reason: result.reason });
+        } else if (result.kind === 'review' && !includeClosed) {
+          review += 1;
+          if (!dryRun) {
+            await this.prisma.salesOrder.update({
+              where: { id: order.id },
+              data: { reviewReason: result.reason },
+            });
+          }
         }
       }
 
@@ -298,8 +383,11 @@ export class OrderLifecycleService {
         },
       });
 
-      if (!dryRun && closedOrders.length > 0) {
-        await this.scenarios.pruneClosedOrders(closedOrders).catch((error) => {
+      // Una nota PARCIAL no saca el pedido del plan: queda saldo pendiente que
+      // hay que seguir planificando. Solo se limpia el plan con cierres reales.
+      const prunable = closedOrders.filter((entry) => entry.reason !== 'NOTA_PARCIAL');
+      if (!dryRun && prunable.length > 0) {
+        await this.scenarios.pruneClosedOrders(prunable).catch((error) => {
           this.logger.warn(`No se pudo limpiar el plan global: ${(error as Error).message}`);
         });
       }
@@ -492,6 +580,12 @@ export class OrderLifecycleService {
       if (f.orderedLines === 0) {
         return { kind: 'review', reason: 'SIN_RENGLONES' };
       }
+      // Si Profit todavía devuelve el pedido en la cartera con pendiente, una
+      // nota "completa" es contradictoria: se revisa, no se cierra. Evita el
+      // ciclo «sync lo reabre / reconciliación lo vuelve a cerrar».
+      if (f.complete && order.isActive && pendingQty > 0) {
+        return { kind: 'review', reason: 'NOTA_COMPLETA_CON_PENDIENTE' };
+      }
       if (f.complete) {
         return {
           kind: 'close',
@@ -539,11 +633,14 @@ export class OrderLifecycleService {
   private async closeOrder(order: Candidate, result: CloseResult, actor?: ReconcileActor): Promise<void> {
     const now = new Date();
     const fromStatus = order.status;
+    // OJO: `isActive` significa «está en la vista de Profit con pendiente» y lo
+    // controla el sync. Cerrar un pedido NO lo puede ocultar de la cartera: si
+    // Profit todavía lo devuelve pendiente, debe seguir visible. El estado
+    // (NOTA_ENTREGA / NOTA_PARCIAL) es clasificación comercial, no visibilidad.
     const updated = await this.prisma.salesOrder.updateMany({
       where: { id: order.id, status: 'ABIERTO' },
       data: {
         status: result.toStatus,
-        isActive: false,
         closedAt: now,
         closedReason: result.reason,
         billingStatus: result.billingStatus,
@@ -733,7 +830,7 @@ export class OrderLifecycleService {
   // Pedidos de Profit vinculados a cada solicitud y sus líneas completas.
   // Las líneas se piden para TODO el pedido (puede fusionar varias
   // solicitudes): así la cobertura del pedido no se calcula a medias.
-  private async readPedidos(numbers: string[]): Promise<{
+  private async readPedidos(numbers: string[], contexts: Map<string, OrderContext>): Promise<{
     pedidosBySolicitud: Map<string, Set<string>>;
     orderedByPedido: Map<string, Map<string, number>>;
     solicitudesByPedido: Map<string, number>;
@@ -751,6 +848,8 @@ export class OrderLifecycleService {
         CAST(rp.fact_num AS varchar(30)) AS pedido,
         RTRIM(rp.co_art) AS co_art,
         SUM(rp.total_art) AS qty,
+        pe.fec_emis AS pedido_fecha,
+        RTRIM(pe.co_cli) AS pedido_cli,
         (SELECT COUNT(DISTINCT rp2.num_doc)
            FROM dbo.reng_ped AS rp2
           WHERE rp2.tipo_doc = 'T' AND rp2.fact_num = rp.fact_num) AS pedido_solicitudes
@@ -762,7 +861,7 @@ export class OrderLifecycleService {
       ) AS p ON p.fact_num = rp.fact_num
       INNER JOIN dbo.pedidos AS pe ON pe.fact_num = rp.fact_num AND pe.anulada = 0
       WHERE rp.tipo_doc = 'T' AND rp.anulado = 0
-      GROUP BY rp.num_doc, rp.fact_num, RTRIM(rp.co_art)`;
+      GROUP BY rp.num_doc, rp.fact_num, RTRIM(rp.co_art), pe.fec_emis, RTRIM(pe.co_cli)`;
     const rows = await this.profit.selectQuery(
       sql,
       Math.min(100_000, Math.max(numeric.length * 100, 5_000)),
@@ -778,6 +877,9 @@ export class OrderLifecycleService {
       const pedido = text(row.pedido);
       const coArt = text(row.co_art);
       if (!pedido) continue;
+      // El pedido de Profit debe pertenecer al mismo cliente y ser posterior al
+      // pedido local: si no, es un documento homónimo de otro ejercicio.
+      if (!this.isSameDocument(contexts.get(solicitud), row.pedido_fecha, row.pedido_cli)) continue;
       if (coArt) addQuantity(orderedByPedido, pedido, coArt, number(row.qty));
       if (!solicitudesByPedido.has(pedido)) {
         solicitudesByPedido.set(pedido, Math.max(1, Math.trunc(number(row.pedido_solicitudes))));
@@ -792,7 +894,7 @@ export class OrderLifecycleService {
 
   // Notas de entrega no anuladas. Devuelve por separado las notas directas
   // (`tipo_doc='T'`, origen = solicitud) y las de pedido (`tipo_doc='P'`).
-  private async readNotes(numbers: string[]): Promise<{
+  private async readNotes(numbers: string[], contexts: Map<string, OrderContext>): Promise<{
     directBySolicitud: Map<string, Map<string, number>>;
     directNotes: Map<string, Set<string>>;
     deliveredByPedido: Map<string, Map<string, number>>;
@@ -808,12 +910,14 @@ export class OrderLifecycleService {
       };
     }
     const sql = `SELECT /* order_lifecycle_notes */
-        x.solicitud, x.pedido, x.nota, x.co_art, SUM(x.qty) AS qty
+        x.solicitud, x.pedido, x.nota, x.co_art, x.nota_fecha, x.nota_cli, SUM(x.qty) AS qty
       FROM (
         SELECT CAST(d.num_doc AS varchar(30)) AS solicitud,
                CAST(NULL AS varchar(30)) AS pedido,
                CAST(d.fact_num AS varchar(30)) AS nota,
                RTRIM(d.co_art) AS co_art,
+               n.fec_emis AS nota_fecha,
+               RTRIM(n.co_cli) AS nota_cli,
                d.total_art AS qty
         FROM dbo.reng_nde AS d
         INNER JOIN dbo.not_ent AS n ON n.fact_num = d.fact_num AND n.anulada = 0
@@ -824,6 +928,8 @@ export class OrderLifecycleService {
                CAST(d.num_doc AS varchar(30)) AS pedido,
                CAST(d.fact_num AS varchar(30)) AS nota,
                RTRIM(d.co_art) AS co_art,
+               n.fec_emis AS nota_fecha,
+               RTRIM(n.co_cli) AS nota_cli,
                d.total_art AS qty
         FROM dbo.reng_nde AS d
         INNER JOIN dbo.not_ent AS n ON n.fact_num = d.fact_num AND n.anulada = 0
@@ -836,7 +942,7 @@ export class OrderLifecycleService {
         WHERE d.tipo_doc = 'P' AND d.anulado = 0
           AND rp.num_doc IN (${placeholders})
       ) AS x
-      GROUP BY x.solicitud, x.pedido, x.nota, x.co_art`;
+      GROUP BY x.solicitud, x.pedido, x.nota, x.co_art, x.nota_fecha, x.nota_cli`;
     const rows = await this.profit.selectQuery(
       sql,
       Math.min(100_000, Math.max(numeric.length * 150, 10_000)),
@@ -856,6 +962,9 @@ export class OrderLifecycleService {
       const coArt = text(row.co_art);
       const qty = number(row.qty);
       if (!nota) continue;
+      // Descarta notas de otro ejercicio o de otro cliente que reutilizan el
+      // número del documento (la causa del cierre masivo de diciembre).
+      if (!this.isSameDocument(contexts.get(solicitud), row.nota_fecha, row.nota_cli)) continue;
 
       if (solicitud && !pedido) {
         if (coArt) addQuantity(directBySolicitud, solicitud, coArt, qty);
@@ -878,15 +987,33 @@ export class OrderLifecycleService {
     return { directBySolicitud, directNotes, deliveredByPedido, notesByPedido };
   }
 
+  // Valida que una nota o pedido de Profit corresponda al pedido local: mismo
+  // cliente y fecha dentro de la ventana del pedido. Sin contexto (dato
+  // faltante) no se filtra; la fecha sí se compara cuando ambas existen.
+  private isSameDocument(context: OrderContext | undefined, fecha: unknown, cliente: unknown): boolean {
+    if (!context) return true;
+    const day = dayKey(fecha);
+    if (day && context.day) {
+      if (day < context.day) return false;
+      if (day > addDays(context.day, NOTE_MAX_DAYS_AFTER_ORDER)) return false;
+    }
+    const client = text(cliente);
+    if (client && context.client && client !== context.client) return false;
+    return true;
+  }
+
   // Cruza pedido y notas y deja la cobertura lista por solicitud.
-  private async readFulfillment(numbers: string[]): Promise<Map<string, Fulfillment>> {
+  private async readFulfillment(
+    numbers: string[],
+    contexts: Map<string, OrderContext>,
+  ): Promise<Map<string, Fulfillment>> {
     const { numeric } = this.parametrize(numbers);
     if (numeric.length === 0) return new Map();
 
     const [orderLines, pedidos, notes] = await Promise.all([
       this.readOrderLines(numbers),
-      this.readPedidos(numbers),
-      this.readNotes(numbers),
+      this.readPedidos(numbers, contexts),
+      this.readNotes(numbers, contexts),
     ]);
 
     const result = new Map<string, Fulfillment>();

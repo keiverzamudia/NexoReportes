@@ -105,10 +105,17 @@ El origen de la nota se resuelve por `reng_nde.tipo_doc`: `'T'` apunta a la
 solicitud y `'P'` a un pedido de Profit (cadena `reng_ped.tipo_doc = 'T'`). En
 pedidos de Profit compartidos por varias solicitudes la validación es
 conservadora a nivel del pedido: si el pedido no está cubierto por completo,
-sus solicitudes no se declaran completas.
+sus solicitudes no se declaran completas. Toda nota o pedido de Profit debe
+además pertenecer al **mismo cliente** y tener fecha **posterior al pedido**
+(ventana máxima de 400 días): los números de documento se repiten entre
+ejercicios y una nota de 2022 no puede cerrar un pedido de 2026.
 
-Los pedidos cerrados se ocultan de la cartera (`isActive = false`) pero
-conservan sus renglones, los números de nota (`notaEntregaRefs`) y un
+La **visibilidad de la cartera la define Profit**, no el cierre: `isActive`
+significa «la vista de Profit lo devuelve con pendiente» y lo mantiene el sync.
+Un pedido cerrado que reaparece en la vista se reabre automáticamente (evento
+`REAPERTURA`, source `SYSTEM`). `status` es solo clasificación comercial. Una
+`NOTA_PARCIAL` conserva el saldo pendiente visible y no sale del plan. Los
+cierres conservan sus renglones, los números de nota (`notaEntregaRefs`) y un
 `OrderLifecycleEvent` inmutable con la evidencia. `OrderReconciliationRun`
 registra cada corrida. El panel «Cierres recientes» es solo para ADMIN y permite
 reabrir con motivo, **revalidar cierres anteriores** (`includeClosed`) o abrir el
@@ -116,8 +123,10 @@ reabrir con motivo, **revalidar cierres anteriores** (`includeClosed`) o abrir e
 y se descarga en PDF desde el navegador. La revalidación vuelve a leer Profit y
 corrige la clasificación histórica sin reabrir pedidos. El scheduler corre cada
 `ORDER_RECONCILE_SECONDS` (300 s por defecto) y `ORDER_RECONCILE_DRY_RUN=true`
-calcula sin escribir. Al cerrar, se podan los renglones cerrados del plan global
-si no está siendo editado.
+calcula sin escribir. Como freno de seguridad, una corrida que cerraría más de
+25 % de la cartera (o más de 10 pedidos) se bloquea sin escribir y requiere
+«Forzar cierre masivo» desde el panel. Al cerrar, se podan los renglones
+cerrados del plan global si no está siendo editado (las parciales no se podan).
 
 ### Despacho de almacén y túnel de acuses (Fase 6b)
 

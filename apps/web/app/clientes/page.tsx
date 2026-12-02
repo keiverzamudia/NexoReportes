@@ -413,7 +413,6 @@ export default function ClientesPage() {
         open={insightsCustomer !== null}
         customer={insightsCustomer}
         onClose={() => setInsightsCustomer(null)}
-        onOpenStatement={openStatement}
       />
     </>
   );

@@ -846,6 +846,10 @@ export const RECEIVABLES_CURRENCIES = ['USD', 'BS'] as const;
 export const zReceivablesCurrency = z.enum(RECEIVABLES_CURRENCIES);
 export type ReceivablesCurrency = z.infer<typeof zReceivablesCurrency>;
 
+export const RECEIVABLES_VIEWS = ['por_cobrar', 'cobrado'] as const;
+export const zReceivablesView = z.enum(RECEIVABLES_VIEWS);
+export type ReceivablesView = z.infer<typeof zReceivablesView>;
+
 export const RECEIVABLES_BUCKET_KEYS = [
   'POR_VENCER',
   'D1_30',
@@ -899,6 +903,9 @@ const zReceivablesDay = z
 
 export const zReceivablesQuery = z
   .object({
+    // Vista de la cartera: 'por_cobrar' (default, deuda viva hoy) o 'cobrado'
+    // (lo cobrado en el año en curso, repartido por antigüedad al momento de cobro).
+    vista: zReceivablesView.optional(),
     // Moneda de presentación. USD convierte cada documento con su tasa;
     // BS muestra el saldo nativo del documento.
     moneda: zReceivablesCurrency.optional(),
@@ -909,7 +916,7 @@ export const zReceivablesQuery = z
     tipoCliente: z.string().trim().max(10).optional(),
     zona: z.string().trim().max(10).optional(),
     tipoDoc: z.string().trim().max(10).optional(),
-    // Rango sobre la fecha de emisión del documento.
+    // Rango sobre la fecha de emisión del documento (o fecha de cobro en vista 'cobrado').
     desde: zReceivablesDay.optional(),
     hasta: zReceivablesDay.optional(),
     soloVencido: zReceivablesBool.optional(),
@@ -926,6 +933,7 @@ export const zReceivablesQuery = z
 export type ReceivablesQuery = z.infer<typeof zReceivablesQuery>;
 
 export const zReceivablesFilters = z.object({
+  vista: zReceivablesView.optional(),
   moneda: zReceivablesCurrency,
   q: z.string(),
   vendedor: z.string(),
@@ -1051,8 +1059,10 @@ export const zReceivablesDocumentRow = z.object({
   vendedorCodigo: z.string(),
   tipoDoc: z.string(),
   nroDoc: z.number().int(),
+  nroRecibo: z.number().int().nullable().optional(),
   fechaEmision: z.string().nullable(),
   fechaVencimiento: z.string().nullable(),
+  fechaCobro: z.string().nullable().optional(),
   diasVencimiento: z.number().int(),
   tramo: zReceivablesBucketKey.nullable(),
   saldo: z.number(),
@@ -2085,6 +2095,9 @@ export const zOrderReconcileInput = z.object({
   // Revalida también los pedidos ya cerrados (nota completa o parcial) para
   // corregir clasificaciones históricas. No reabre pedidos.
   includeClosed: z.boolean().optional(),
+  // Salta el freno de cierre masivo. Solo un humano, después de revisar la
+  // evidencia, debe usar esto.
+  force: z.boolean().optional(),
   // Opcional: limitar a pedidos concretos (pruebas o corrección puntual).
   orderNumbers: z.array(z.string().trim().min(1).max(40)).max(2000).optional(),
 });
