@@ -279,7 +279,7 @@ export function CarteraView({
                       options={viewOptions}
                     />
                     <TextInput
-                      className="w-60"
+                      className="w-full sm:w-60"
                       icon={Search}
                       value={q}
                       onChange={setQ}
@@ -287,7 +287,7 @@ export function CarteraView({
                       ariaLabel="Buscar en la cartera"
                     />
                     <Select
-                      className="w-56"
+                      className="w-full sm:w-56"
                       value={vendor}
                       onChange={setVendor}
                       options={vendorOptions}

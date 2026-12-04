@@ -518,3 +518,36 @@
 .driver-popover.nexo-tour .driver-popover-arrow-side-bottom {
   border-bottom-color: var(--color-surface-container-lowest);
 }
+
+/* ============================================================
+   Teléfono · navegación inferior y hojas.
+   El atributo data-mobile-nav lo pone AppNav cuando hay sesión.
+   ============================================================ */
+
+@keyframes nexo-sheet-up {
+  from {
+    opacity: 0.4;
+    transform: translateY(26px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@layer utilities {
+  .animate-sheet-up {
+    animation: nexo-sheet-up 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+}
+
+@media (max-width: 767px) {
+  body[data-mobile-nav='on'] {
+    padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* Encabezado bajo la muesca / barra de estado cuando la app corre instalada. */
+.app-safe-top {
+  padding-top: env(safe-area-inset-top);
+}

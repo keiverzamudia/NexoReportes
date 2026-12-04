@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Anton, Asap } from 'next/font/google';
 import './globals.css';
 import { NavigationProgress } from '../components/NavigationProgress';
@@ -27,6 +27,14 @@ export const metadata: Metadata = {
   description:
     'Sistema de gestión de producción de Corpoagro (Nutrición Animal): inventarios, pedidos, despacho, PCP (llegadas de clientes) y reportes sincronizados con Profit.',
   applicationName: 'Corpoagro',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    title: 'Corpoagro',
+    statusBarStyle: 'default',
+  },
+  formatDetection: { telephone: false, date: false, address: false, email: false },
+  other: { 'apple-mobile-web-app-capable': 'yes' },
   openGraph: {
     title: 'Corpoagro — Gestión de producción',
     description: 'Inventarios, pedidos, despacho, PCP (llegadas) y reportes sincronizados con Profit.',
@@ -34,6 +42,13 @@ export const metadata: Metadata = {
     locale: 'es_VE',
     type: 'website',
   },
+};
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#003366',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

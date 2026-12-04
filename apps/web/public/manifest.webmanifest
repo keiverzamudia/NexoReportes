@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "Corpoagro · Gestión de producción",
+  "short_name": "Corpoagro",
+  "description": "Inventarios, pedidos, despacho, PCP y reportes de Corpoagro sincronizados con Profit.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "es-VE",
+  "dir": "ltr",
+  "background_color": "#f6f9ff",
+  "theme_color": "#003366",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/brand/corpoagro-icono-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/corpoagro-icono-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/corpoagro-icono-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
