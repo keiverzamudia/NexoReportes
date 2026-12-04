@@ -37,6 +37,7 @@ import { canSeePedidos, hasPermission } from '../lib/permissions';
 import { Logo } from './Logo';
 import { MobileTabBar } from './mobile-tab-bar';
 import { NotificationsBell } from './NotificationsBell';
+import { UpdateNotice } from './update-notice';
 import { clearAnnouncementDismissals, SystemAnnouncementsModal, SystemVersionDialog } from './SystemAnnouncementsModal';
 import { useLoadingOverlay } from './loading/LoadingOverlayProvider';
 import { cx } from './ui';
@@ -577,6 +578,7 @@ export function AppNav() {
     {sessionUser && !ownMobileActionBar && links.length > 0 && (
       <MobileTabBar links={links} pathname={pathname} />
     )}
+    {sessionUser && <UpdateNotice />}
     {sessionUser && <SystemAnnouncementsModal announcements={systemMeta?.activeAnnouncements ?? []} />}
     {versionDialogOpen && systemMeta && (
       <SystemVersionDialog currentVersion={systemMeta.version} onClose={() => setVersionDialogOpen(false)} />
