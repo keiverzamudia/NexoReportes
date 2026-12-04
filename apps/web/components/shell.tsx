@@ -35,6 +35,7 @@ import { apiFetch, currentUser, login as apiLogin, logout, searchLoginCandidates
 import { humanAge } from '../lib/dispatch-sheet';
 import { canSeePedidos, hasPermission } from '../lib/permissions';
 import { Logo } from './Logo';
+import { MobileTabBar } from './mobile-tab-bar';
 import { NotificationsBell } from './NotificationsBell';
 import { clearAnnouncementDismissals, SystemAnnouncementsModal, SystemVersionDialog } from './SystemAnnouncementsModal';
 import { useLoadingOverlay } from './loading/LoadingOverlayProvider';
@@ -450,6 +451,22 @@ export function AppNav() {
   const links = useMemo(() => linksFor(permissionList), [permissionList]);
   const home = links[0]?.href ?? '/';
 
+  // En teléfono la navegación pasa a una barra inferior fija: el contenido
+  // necesita un margen final para que el último bloque no quede tapado.
+  // Las vistas de detalle con su propia barra de acción (despacho y PCP)
+  // conservan ese espacio para sí mismas.
+  const ownMobileActionBar = /^\/(despacho|pcp)\/\d+(\/|$)/.test(pathname);
+  useEffect(() => {
+    if (ownMobileActionBar) {
+      delete document.body.dataset.mobileNav;
+      return;
+    }
+    document.body.dataset.mobileNav = 'on';
+    return () => {
+      delete document.body.dataset.mobileNav;
+    };
+  }, [ownMobileActionBar]);
+
   // Acceso directo por URL a un módulo sin `modulo:read`: se devuelve al
   // primer módulo permitido (el API responde 403 de todos modos). Sin ningún
   // módulo, la puerta de sesión muestra la pantalla de «sin acceso».
@@ -465,7 +482,7 @@ export function AppNav() {
 
   return (
     <>
-    <header className="sticky top-0 z-30 border-b border-outline-variant/35 bg-surface-container-lowest/85 backdrop-blur-xl">
+    <header className="app-safe-top sticky top-0 z-30 border-b border-outline-variant/35 bg-surface-container-lowest/85 backdrop-blur-xl">
       <div className="mx-auto flex w-full max-w-[1680px] flex-wrap items-center gap-space-md px-space-md py-space-sm md:px-space-xl">
         <div className="flex shrink-0 items-center gap-space-xs">
           <Link
@@ -498,7 +515,7 @@ export function AppNav() {
             ))}
         </div>
 
-        <nav aria-label="Módulos" className="order-3 w-full md:order-none md:w-auto md:flex-1">
+        <nav aria-label="Módulos" className="hidden md:order-none md:block md:w-auto md:flex-1">
           <div className="flex items-center gap-1 overflow-x-auto rounded-pill bg-surface-container-low/80 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {links.map(({ href, label, icon: Icon }) => {
               const active = pathname === href || pathname.startsWith(`${href}/`);
@@ -557,6 +574,9 @@ export function AppNav() {
         </div>
       </div>
     </header>
+    {sessionUser && !ownMobileActionBar && links.length > 0 && (
+      <MobileTabBar links={links} pathname={pathname} />
+    )}
     {sessionUser && <SystemAnnouncementsModal announcements={systemMeta?.activeAnnouncements ?? []} />}
     {versionDialogOpen && systemMeta && (
       <SystemVersionDialog currentVersion={systemMeta.version} onClose={() => setVersionDialogOpen(false)} />

@@ -45,7 +45,23 @@ export function PageHeader({
         </div>
         {greeting && <p className="text-label-lg font-medium text-on-surface-variant">{greeting}</p>}
         <h1 className="font-display text-display-lg leading-[1.05] tracking-[0.01em] text-primary">{title}</h1>
-        {subtitle && <p className="mt-space-xs max-w-3xl text-body-md text-on-surface-variant">{subtitle}</p>}
+        {subtitle &&
+          (subtitle.length > 110 ? (
+            <>
+              <p className="mt-space-xs hidden max-w-3xl text-body-md text-on-surface-variant md:block">{subtitle}</p>
+              {/* En teléfono un párrafo largo empuja los KPIs fuera de la
+                  primera pantalla: se pliega detrás de un toque. */}
+              <details className="group mt-space-xs md:hidden">
+                <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-pill bg-surface-container-low px-space-sm py-1 text-label-sm font-semibold text-primary [&::-webkit-details-marker]:hidden">
+                  Contexto del reporte
+                  <ChevronDown aria-hidden className="size-3.5 transition-transform group-open:rotate-180" />
+                </summary>
+                <p className="mt-space-xs text-body-sm text-on-surface-variant">{subtitle}</p>
+              </details>
+            </>
+          ) : (
+            <p className="mt-space-xs max-w-3xl text-body-md text-on-surface-variant">{subtitle}</p>
+          ))}
       </div>
       {actions && <div className="flex flex-wrap items-stretch gap-space-sm self-start xl:self-auto">{actions}</div>}
     </header>

@@ -531,7 +531,7 @@ function ClientDocumentsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-on-surface/40 p-space-md backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-on-surface/40 p-0 backdrop-blur-xs sm:items-center sm:p-space-md"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cxc-client-modal-title"
@@ -539,7 +539,7 @@ function ClientDocumentsModal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-outline-variant/40 bg-surface-container-lowest shadow-elevated">
+      <div className="max-sm:animate-sheet-up flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-outline-variant/40 bg-surface-container-lowest shadow-elevated sm:max-h-[88vh] sm:rounded-2xl">
         <div className="flex items-start justify-between gap-space-md border-b border-outline-variant/30 px-space-lg py-space-md">
           <div className="min-w-0">
             <h2 id="cxc-client-modal-title" className="truncate text-title-md font-bold text-primary">
