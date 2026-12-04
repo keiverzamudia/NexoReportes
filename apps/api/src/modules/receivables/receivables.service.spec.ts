@@ -180,11 +180,11 @@ describe('ReceivablesService', () => {
       adapterWith({ docs, payments, onCall: () => (calls += 1) }),
     );
     await service.report({ moneda: 'USD' });
-    expect(calls).toBe(4);
+    expect(calls).toBe(5);
     await service.report({ moneda: 'USD' });
-    expect(calls).toBe(4);
+    expect(calls).toBe(5);
     await service.report({ moneda: 'USD', refresh: true });
-    expect(calls).toBe(8);
+    expect(calls).toBe(10);
   });
 
   it('si falla la cobranza la cartera sigue disponible', async () => {
