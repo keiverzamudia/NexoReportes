@@ -381,6 +381,58 @@ Endpoints (permiso `clientes:read`):
   `dbo.clientes` para devolver también a los clientes sin documentos. Tope:
   200 clientes por consulta.
 
+### Notas de entrega pendientes de facturar (04/12/2026)
+
+La cuenta del cliente suma las notas de entrega que todavía no se facturaron,
+porque se convertirán en facturas. La regla es única y vive en
+`apps/api/src/common/profit/pending-notes.ts`:
+
+```sql
+n.anulada = 0
+AND RTRIM(n.status) = '0'          -- 0 pendiente · 1 parcial · 2 facturada
+AND NOT EXISTS (                    -- defensa: si ya hay factura, no duplicar
+  SELECT 1 FROM dbo.factura f
+  INNER JOIN dbo.reng_fac rf ON rf.fact_num = f.fact_num
+  WHERE f.anulada = 0 AND rf.tipo_doc = 'E' AND rf.num_doc = n.fact_num
+)
+```
+
+| Tabla | Columnas usadas | Uso |
+|---|---|---|
+| `dbo.not_ent` | `fact_num`, `fec_emis`, `co_cli`, `co_ven`, `moneda`, `tasa`, `tot_neto`, `status`, `anulada` | Nota pendiente: número, fecha, monto y vendedor. |
+| `dbo.factura` + `dbo.reng_fac` | `fact_num`, `anulada`, `tipo_doc`, `num_doc` | Detección de la factura que cubre la nota. |
+| `dbo.clientes` | `plaz_pag` | Vencimiento real de la nota. |
+
+Reglas y decisiones (validadas contra `COR_A3` el 04/12/2026):
+
+- **`status` manda**: `'0'` = pendiente (995 notas / 206 clientes), `'1'` =
+  facturada parcialmente (29), `'2'` = facturada (13.051). Las 717 notas en
+  `'2'` sin vínculo en `reng_fac` **no** se cuentan: Profit ya las marcó como
+  facturadas y sumarlas inflaría la cartera.
+- **Vencimiento**: `not_ent.fec_venc` es igual a `fec_emis` en esta base, así
+  que se calcula `fec_emis + clientes.plaz_pag` (mismo criterio que la factura).
+  Sin ese cálculo toda nota aparecería vencida desde el día de emisión.
+- **Moneda**: USD = `tot_neto / NULLIF(tasa, 0)`; Bs = `tot_neto` nativo.
+- **Tipo `N/E`**: en el estado de cuenta y en CxC la nota viaja como documento
+  débito `N/E`, con `origen = 'nota'`. No es un `tipo_doc` de `docum_cc`: se
+  sintetiza en la consulta.
+- **No duplicar**: una nota facturada ya existe como `FACT` en `docum_cc`; el
+  `NOT EXISTS` y el `status` la excluyen.
+- **Facturación parcial** (`status = '1'`): por ahora no se suma el remanente;
+  el vínculo por documento no permite atribuir montos con seguridad cuando una
+  factura cubre varias notas.
+- **Topes**: el estado de cuenta muestra hasta 500 notas (los totales se
+  calculan con lo leído; hoy el máximo por cliente es 73); CxC lee hasta
+  20.000 notas y avisa si se recorta.
+- **Degradación**: si la consulta de notas falla, el estado de cuenta devuelve
+  la CxC con `notasDisponibles = false`; CxC devuelve
+  `quality.notasIncluidas = false`.
+
+El resumen de la cartera de Pedidos consulta las notas por separado
+(`cartera_notas`, parámetros `@n_co_cli_0…`) y las suma en memoria: un `JOIN`
+con `docum_cc` multiplicaría filas y corrompería los saldos.
+
+
 ## Cobranza por vendedor (expediente de `/vendedor`)
 
 La ficha «Cobranza a tiempo» del expediente compara la **fecha de cobro** con el

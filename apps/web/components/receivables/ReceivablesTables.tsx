@@ -595,7 +595,7 @@ function ClientDocumentsModal({
                         </td>
                       )}
                       <td className="px-space-sm py-2">
-                        <Badge tone={doc.esCredito ? 'success' : doc.tipoDoc === 'FACT' ? 'primary' : 'muted'}>
+                        <Badge tone={doc.esCredito ? 'success' : doc.tipoDoc === 'FACT' ? 'primary' : doc.tipoDoc === 'N/E' ? 'warning' : 'muted'}>
                           {doc.tipoDoc}
                         </Badge>
                       </td>
@@ -714,7 +714,7 @@ export function ReceivablesDocumentsTable({
         kind: 'status',
         sortValue: (row) => row.tipoDoc,
         render: (row) => (
-          <Badge tone={row.esCredito ? 'success' : row.tipoDoc === 'FACT' ? 'primary' : 'muted'}>
+          <Badge tone={row.esCredito ? 'success' : row.tipoDoc === 'FACT' ? 'primary' : row.tipoDoc === 'N/E' ? 'warning' : 'muted'}>
             {row.tipoDoc}
           </Badge>
         ),

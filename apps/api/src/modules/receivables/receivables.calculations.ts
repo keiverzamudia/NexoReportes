@@ -21,8 +21,9 @@ import {
 // ============================================================
 
 // Mismos tipos débito que el estado de cuenta de Clientes. El resto
-// (ADEL, N/CR, …) resta: son adelantos o notas de crédito.
-export const DEBIT_DOCS = new Set(['FACT', 'N/DB', 'AJPM', 'GIRO']);
+// (ADEL, N/CR, …) resta: son adelantos o notas de crédito. `N/E` es la nota de
+// entrega pendiente de facturar que se agrega como documento de cartera.
+export const DEBIT_DOCS = new Set(['FACT', 'N/DB', 'AJPM', 'GIRO', 'N/E']);
 
 // La barra de cobranza clasifica cada aplicación por el atraso con el que se
 // pagó, no por la fecha de corte de la cartera. Por eso +150 es un solo tramo
@@ -609,6 +610,13 @@ function buildTotals(
     montoSinPago30: round2(sinPago.reduce((sum, row) => sum + row.cartera, 0)),
     sinTasa: docs.filter((doc) => doc.sinTasa).length,
     sinVencimiento: docs.filter((doc) => doc.sinVencimiento).length,
+    notas: round2(
+      docs.reduce(
+        (sum, doc) => (doc.tipoDoc === 'N/E' && !doc.esCredito ? sum + amountOf(doc, currency) : sum),
+        0,
+      ),
+    ),
+    notasDocumentos: docs.filter((doc) => doc.tipoDoc === 'N/E' && !doc.esCredito).length,
   };
 }
 

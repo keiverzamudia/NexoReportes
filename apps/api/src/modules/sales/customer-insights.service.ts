@@ -603,6 +603,8 @@ export class CustomerInsightsService {
     if (!item) return null;
     return {
       saldo: round2(item.saldo),
+      saldoNotas: round2(item.saldoNotas),
+      saldoTotal: round2(item.saldoTotal),
       saldoVencido: round2(item.saldoVencido),
       credito: round2(item.credito),
       limiteCredito: item.limiteCredito,

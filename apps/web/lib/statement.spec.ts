@@ -62,6 +62,7 @@ describe('statementDays*', () => {
 describe('statementDocTone', () => {
   it('marca facturas y créditos', () => {
     expect(statementDocTone({ tipoDoc: 'FACT', esCredito: false })).toBe('primary');
+    expect(statementDocTone({ tipoDoc: 'N/E', esCredito: false })).toBe('warning');
     expect(statementDocTone({ tipoDoc: 'ADEL', esCredito: true })).toBe('success');
     expect(statementDocTone({ tipoDoc: 'GIRO', esCredito: false })).toBe('muted');
   });

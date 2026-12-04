@@ -192,7 +192,7 @@ export function CarteraView({
           subtitle={
             isCollected
               ? 'Todo lo cobrado en el año en curso desde Profit por cliente, clasificado por el tramo de antigüedad que tenía cada documento al momento de cobrarse (A tiempo, 1–30, 31–60, 61–90, 91–120, 121–150 y +150), lo cobrado hoy y el ranking por cliente y vendedor.'
-              : 'Cartera viva de Profit por cliente, con la matriz completa de vencimiento (1–30, 31–60, 61–90, 91–120, 121–150 y +150 partido en hasta 01/01/2025 y desde esa fecha), saldo a favor, concentración y cobranza de los últimos 12 meses. Cambia a Ventas + cartera para cruzar la venta del año con la deuda.'
+              : 'Cartera viva de Profit por cliente, con la matriz completa de vencimiento (1–30, 31–60, 61–90, 91–120, 121–150 y +150 partido en hasta 01/01/2025 y desde esa fecha), saldo a favor, concentración y cobranza de los últimos 12 meses. Incluye las notas de entrega sin facturar (N/E) porque se convertirán en facturas. Cambia a Ventas + cartera para cruzar la venta del año con la deuda.'
           }
           greeting={greeting}
           actions={
@@ -222,7 +222,7 @@ export function CarteraView({
               </button>
               <ModuleHelp
                 title={RECEIVABLES_HELP_TITLE}
-                narrative="La cartera se arma documento por documento desde Profit. Los débitos son deuda; los adelantos y notas de crédito se muestran aparte como saldo a favor. La cartera neta es la diferencia."
+                narrative="La cartera se arma documento por documento desde Profit. Los débitos son deuda; los adelantos y notas de crédito se muestran aparte como saldo a favor. La cartera neta es la diferencia. Las notas de entrega sin facturar (N/E) se suman como deuda."
                 rules={RECEIVABLES_HELP_RULES}
                 terms={RECEIVABLES_HELP_TERMS}
               />
@@ -433,6 +433,17 @@ export function CarteraView({
                       <span aria-hidden>·</span>
                       <span className="font-semibold text-error">{formatCompactMoney(totals?.vencido ?? 0, currency)} vencido</span>
                       <span aria-hidden>·</span>
+                      {(totals?.notasDocumentos ?? 0) > 0 && (
+                        <>
+                          <span
+                            className="font-semibold text-warning"
+                            title="Notas de entrega sin facturar (N/E) incluidas en la cartera"
+                          >
+                            {formatCompactMoney(totals?.notas ?? 0, currency)} en {totals?.notasDocumentos ?? 0} nota(s) sin facturar
+                          </span>
+                          <span aria-hidden>·</span>
+                        </>
+                      )}
                       <span>{formatCompactMoney(totals?.cobrado12m ?? 0, currency)} cobrado 12 m</span>
                       <span aria-hidden>·</span>
                       <span>{formatPct(totals?.pctCobranzaATiempo ?? null)} a tiempo</span>
@@ -446,6 +457,10 @@ export function CarteraView({
                     <Badge tone="warning">{data.risk.clientesSobreLimite} sobre límite</Badge>
                   )}
                   {data.quality.truncado && <Badge tone="warning">Cifras recortadas</Badge>}
+                  {!isCollected && !data.quality.notasIncluidas && (
+                    <Badge tone="warning">Notas sin leer</Badge>
+                  )}
+                  {data.quality.notasTruncadas && <Badge tone="warning">Notas recortadas</Badge>}
                   {(data.quality.sinTasa > 0 || data.quality.sinVencimiento > 0) && (
                     <span className="inline-flex items-center gap-1 text-warning">
                       <AlertTriangle aria-hidden className="size-3.5" />
@@ -530,7 +545,7 @@ export function CarteraView({
                   <MethodCard
                     icon={Wallet}
                     title="Qué suma la cartera"
-                    text="Solo documentos débito (FACT, N/DB, AJPM y GIRO). Los adelantos y notas de crédito se restan como saldo a favor; no inflan la mora."
+                    text="Documentos débito (FACT, N/DB, AJPM y GIRO) más las notas de entrega sin facturar (N/E), que se suman porque se convertirán en facturas. Los adelantos y notas de crédito se restan como saldo a favor; no inflan la mora."
                   />
                   <MethodCard
                     icon={CalendarClock}

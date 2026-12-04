@@ -124,7 +124,7 @@ const report = {
     clientesSobreLimite: 0,
     montoSobreLimite: 0,
   },
-  quality: { sinTasa: 0, sinVencimiento: 0, truncado: false },
+  quality: { sinTasa: 0, sinVencimiento: 0, truncado: false, notasIncluidas: true, notasDocumentos: 0, notasTruncadas: false },
   clientes: [client()],
   documentos: [
     {

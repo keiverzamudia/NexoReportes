@@ -105,6 +105,13 @@ describe('mapRawDoc', () => {
     expect(mapped.tramo).toBeNull();
   });
 
+  it('trata la nota de entrega N/E como deuda, no como crédito', () => {
+    const mapped = mapRawDoc(rawDoc({ tipo_doc: 'N/E', nro_doc: 14073 }));
+    expect(mapped.esCredito).toBe(false);
+    expect(mapped.tramo).toBe('D1_30');
+    expect(mapped.saldoUsd).toBe(10);
+  });
+
   it('no inventa USD cuando el documento no tiene tasa', () => {
     const mapped = mapRawDoc(rawDoc({ tasa: 0 }));
     expect(mapped.sinTasa).toBe(true);

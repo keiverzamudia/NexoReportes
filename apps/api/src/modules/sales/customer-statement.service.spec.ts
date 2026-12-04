@@ -41,11 +41,15 @@ function adapterWith(
   rows: Record<string, unknown>[],
   capture?: Array<Record<string, unknown> | undefined>,
   dialect: 'mssql' | 'fixtures' = 'fixtures',
+  notes: Record<string, unknown>[] = [],
 ): ProfitAdapter {
   return {
     dialect,
-    selectQuery: async (_sql: string, _limit: number, params?: Record<string, unknown>) => {
+    selectQuery: async (sqlText: string, _limit: number, params?: Record<string, unknown>) => {
       capture?.push(params);
+      const lower = String(sqlText).toLowerCase();
+      if (lower.includes('nexo:statement_notes')) return notes;
+      if (lower.includes('nexo:statement_client')) return [];
       return rows;
     },
   } as unknown as ProfitAdapter;
@@ -98,8 +102,14 @@ describe('CustomerStatementService', () => {
       credito: 21017.5,
       documentos: 2,
       vencidos: 1,
+      notasPendientes: 0,
+      notasCount: 0,
+      saldoTotal: -20841.79,
+      documentosTotal: 2,
     });
     expect(result.totals.proximoVencimiento).toBeNull();
+    expect(result.notasDisponibles).toBe(true);
+    expect(result.notasTruncadas).toBe(false);
     expect(result.asOf).toBe('2026-10-22T10:00:00.000Z');
     expect(result.customer).toMatchObject({
       code: '153064128',
@@ -108,6 +118,82 @@ describe('CustomerStatementService', () => {
       vendor: 'MEIDY CRISTINA ARIAS VIDAL',
       limiteCredito: null,
     });
+  });
+
+  it('suma las notas de entrega pendientes a la cuenta', async () => {
+    const docs = [
+      rawRow({
+        saldo: 175.71,
+        monto: 175.71,
+        fec_emis: new Date('2026-10-13T00:00:00.000Z'),
+        dias_venc: 2,
+      }),
+    ];
+    const notes = [
+      {
+        co_cli: '153064128',
+        fact_num: 14073,
+        fec_emis: new Date('2026-10-01T00:00:00.000Z'),
+        fec_venc: new Date('2026-10-16T00:00:00.000Z'),
+        dias_venc: 6,
+        monto: 1500,
+        as_of: new Date('2026-10-22T10:00:00.000Z'),
+      },
+      {
+        co_cli: '153064128',
+        fact_num: 14074,
+        fec_emis: new Date('2026-10-18T00:00:00.000Z'),
+        fec_venc: new Date('2026-11-02T00:00:00.000Z'),
+        dias_venc: -11,
+        monto: 3000,
+        as_of: new Date('2026-10-22T10:00:00.000Z'),
+      },
+    ];
+    const service = new CustomerStatementService(
+      createFakePrisma(),
+      adapterWith(docs, undefined, 'fixtures', notes),
+    );
+
+    const result = await service.statement('153064128');
+
+    expect(result.rows.map((row) => row.tipoDoc)).toEqual(['N/E', 'FACT', 'N/E']);
+    expect(result.rows.find((row) => row.nroDoc === 14073)).toMatchObject({
+      tipoDoc: 'N/E',
+      origen: 'nota',
+      esCredito: false,
+      saldo: 1500,
+      montoNeto: 1500,
+    });
+    expect(result.totals).toMatchObject({
+      saldo: 175.71,
+      notasPendientes: 4500,
+      notasVencidas: 1500,
+      notasCount: 2,
+      saldoTotal: 4675.71,
+      saldoVencidoTotal: 1675.71,
+      documentosTotal: 3,
+    });
+  });
+
+  it('si fallan las notas, devuelve la cartera y lo avisa', async () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const docs = [rawRow()];
+    const adapter = {
+      dialect: 'fixtures',
+      selectQuery: async (sqlText: string) => {
+        const lower = String(sqlText).toLowerCase();
+        if (lower.includes('nexo:statement_notes')) throw new Error('timeout');
+        if (lower.includes('nexo:statement_client')) return [];
+        return docs;
+      },
+    } as unknown as ProfitAdapter;
+    const service = new CustomerStatementService(createFakePrisma(), adapter);
+
+    const result = await service.statement('153064128');
+
+    expect(result.notasDisponibles).toBe(false);
+    expect(result.rows).toHaveLength(1);
+    expect(result.totals.saldoTotal).toBe(result.totals.saldo);
   });
 
   it('incluye el límite de crédito de dbo.clientes (mont_cre)', async () => {
@@ -222,15 +308,19 @@ describe('CustomerStatementService', () => {
         code: '153064128',
         name: 'JOSEF HENDRIX HERNANDEZ REYES',
         saldo: -812.43,
+        saldoNotas: 0,
+        saldoTotal: -812.43,
         saldoVencido: 0,
         credito: 812.43,
         limiteCredito: 25000,
         plazoPago: 30,
         documentos: 1,
+        notasDocumentos: 0,
         vencidos: 0,
       },
     ]);
     expect(result.asOf).toBe('2026-10-22T10:00:00.000Z');
+    expect(result.notasDisponibles).toBe(true);
     expect(result.source).toBe('fixtures');
   });
 
@@ -241,17 +331,24 @@ describe('CustomerStatementService', () => {
     await expect(service.summaries(',,,')).rejects.toThrow('Indica al menos un cliente');
   });
 
-  it('funciona con el adaptador de fixtures y reproduce el neto de la captura', async () => {
+  it('funciona con el adaptador de fixtures y suma las notas pendientes', async () => {
     const service = new CustomerStatementService(createFakePrisma(), new FixturesProfitAdapter());
 
     const result = await service.statement('153064128');
 
-    expect(result.rows).toHaveLength(5);
+    expect(result.rows).toHaveLength(7);
+    expect(result.rows.filter((row) => row.tipoDoc === 'N/E')).toHaveLength(2);
     expect(result.totals.documentos).toBe(5);
     expect(result.totals.saldo).toBe(0);
     expect(result.totals.credito).toBe(21193.21);
     expect(result.totals.saldoVencido).toBe(21193.21);
     expect(result.totals.vencidos).toBe(3);
+    expect(result.totals.notasPendientes).toBe(4500);
+    expect(result.totals.notasVencidas).toBe(1500);
+    expect(result.totals.notasCount).toBe(2);
+    expect(result.totals.saldoTotal).toBe(4500);
+    expect(result.totals.saldoVencidoTotal).toBe(22693.21);
+    expect(result.totals.documentosTotal).toBe(7);
   });
 
   it('el resumen de fixtures coincide con el estado de cuenta y trae mont_cre', async () => {
@@ -263,12 +360,16 @@ describe('CustomerStatementService', () => {
     expect(summary.items).toHaveLength(2);
     expect(josef).toMatchObject({
       saldo: 0,
+      saldoNotas: 4500,
+      saldoTotal: 4500,
       saldoVencido: 21193.21,
       credito: 21193.21,
       limiteCredito: 25000,
       documentos: 5,
+      notasDocumentos: 2,
       vencidos: 3,
     });
+    expect(summary.notasDisponibles).toBe(true);
     expect(summary.source).toBe('fixtures');
     expect(summary.asOf).toBe('2026-10-22T10:00:00.000Z');
   });
