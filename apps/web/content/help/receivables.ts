@@ -6,7 +6,7 @@ import type { HelpModule, HelpTerm } from './types';
 export const RECEIVABLES_HELP_TITLE = 'Cómo leer la cartera';
 
 export const RECEIVABLES_HELP_RULES = [
-  'La cartera son los documentos débito abiertos (FACT, N/DB, AJPM y GIRO). Los adelantos y notas de crédito (ADEL, N/CR) no son deuda: se muestran aparte como «a favor» y se restan para obtener la cartera neta.',
+  'La cartera son los documentos débito abiertos (FACT, N/DB, AJPM y GIRO) más las notas de entrega sin facturar (N/E), que se suman porque se convertirán en facturas. Los adelantos y notas de crédito (ADEL, N/CR) no son deuda: se muestran aparte como «a favor» y se restan para obtener la cartera neta.',
   'Un documento se considera vencido al día siguiente de su fecha de vencimiento. El tramo «Por vencer» incluye los que vencen hoy o todavía no vencen.',
   'Los tramos son 1–30, 31–60, 61–90, 91–120, 121–150 y más de 150 días. Dentro de la mora extrema se separa lo vencido hasta el 01/01/2025 del resto. Cada documento cae en un solo tramo.',
   'En USD cada documento se convierte con la tasa con la que nació; no se usa una tasa de hoy. En Bs se muestra el saldo nativo.',
@@ -51,9 +51,9 @@ export const RECEIVABLES_COLUMN_HELP: Record<string, HelpTerm> = {
     id: 'cartera',
     title: 'Cartera bruta',
     short: 'Deuda abierta',
-    what: 'Suma de los saldos de documentos débito abiertos. No descuenta adelantos ni notas de crédito.',
-    formula: 'Σ saldo de FACT, N/DB, AJPM y GIRO con saldo > 0',
-    source: 'dbo.docum_cc',
+    what: 'Suma de los saldos de documentos débito abiertos y de las notas de entrega sin facturar. No descuenta adelantos ni notas de crédito.',
+    formula: 'Σ saldo de FACT, N/DB, AJPM, GIRO y N/E con saldo > 0',
+    source: 'dbo.docum_cc + dbo.not_ent (status 0)',
   },
   aFavor: {
     id: 'aFavor',

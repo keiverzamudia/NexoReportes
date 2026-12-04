@@ -64,11 +64,13 @@ export function CustomerStatementPanel({
   const [incluirSaldados, setIncluirSaldados] = useState(false);
   const [otraMoneda, setOtraMoneda] = useState(true);
   const [moneda, setMoneda] = useState<CustomerStatementCurrency>('USD');
+  const [origen, setOrigen] = useState<'todo' | 'cxc' | 'notas'>('todo');
 
   useEffect(() => {
     setIncluirSaldados(false);
     setOtraMoneda(true);
     setMoneda('USD');
+    setOrigen('todo');
   }, [customer.id]);
 
   const { data, error, isPending, isFetching, refetch } = useQuery<CustomerStatement>({
@@ -89,9 +91,17 @@ export function CustomerStatementPanel({
   const totals = data?.totals;
   const currency = data?.moneda ?? moneda;
   const limiteCredito = data?.customer.limiteCredito ?? null;
-  // Crédito disponible = límite del cliente (`mont_cre`) − saldo pendiente.
-  // Un saldo a favor (negativo) aumenta el disponible.
-  const creditoDisponible = limiteCredito !== null && totals ? limiteCredito - totals.saldo : null;
+  // Crédito disponible = límite del cliente (`mont_cre`) − cuenta total
+  // (CxC + notas de entrega pendientes de facturar). Un saldo a favor (negativo)
+  // aumenta el disponible.
+  const creditoDisponible = limiteCredito !== null && totals ? limiteCredito - totals.saldoTotal : null;
+  const visibleRows = useMemo(
+    () =>
+      origen === 'todo'
+        ? rows
+        : rows.filter((row) => (origen === 'notas' ? row.origen === 'nota' : row.origen === 'cxc')),
+    [rows, origen],
+  );
 
   const columns = useMemo<Column<CustomerStatementRow>[]>(() => {
     const moneyHeader = currency === 'USD' ? '$' : 'Bs';
@@ -101,7 +111,17 @@ export function CustomerStatementPanel({
         header: 'Doc.',
         kind: 'id',
         sortValue: (row) => row.tipoDoc,
-        render: (row) => <Badge tone={statementDocTone(row)}>{row.tipoDoc}</Badge>,
+        render: (row) => (
+          <span
+            title={
+              row.origen === 'nota'
+                ? 'Nota de entrega sin facturar: se sumará a la cuenta'
+                : undefined
+            }
+          >
+            <Badge tone={statementDocTone(row)}>{row.tipoDoc}</Badge>
+          </span>
+        ),
       },
       {
         key: 'nro',
@@ -190,21 +210,28 @@ export function CustomerStatementPanel({
               <Wallet aria-hidden className="size-4 text-secondary-container" />
             </div>
             <span className="text-headline-lg font-extrabold tabular-nums text-on-primary">
-              {formatStatementMoney(totals.saldo, currency)}
+              {formatStatementMoney(totals.saldoTotal, currency)}
             </span>
-            <span className="text-label-sm normal-case text-on-primary/70">{statementBalanceLabel(totals.saldo)}</span>
+            <span className="text-label-sm normal-case text-on-primary/70">
+              {statementBalanceLabel(totals.saldoTotal)}
+            </span>
+            <span className="text-label-sm normal-case text-on-primary/60">
+              CxC {formatStatementMoney(totals.saldo, currency)} · Notas{' '}
+              {formatStatementMoney(totals.notasPendientes, currency)}
+            </span>
           </div>
 
           <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-space-md">
             <div className="flex items-center justify-between gap-space-sm">
               <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">Vencido</span>
-              <CircleDollarSign aria-hidden className={cx('size-4', totals.saldoVencido > 0 ? 'text-error' : 'text-outline')} />
+              <CircleDollarSign aria-hidden className={cx('size-4', totals.saldoVencidoTotal > 0 ? 'text-error' : 'text-outline')} />
             </div>
-            <p className={cx('mt-space-2xs text-title-md font-bold tabular-nums', totals.saldoVencido > 0 ? 'text-error' : 'text-on-surface')}>
-              {formatStatementMoney(totals.saldoVencido, currency)}
+            <p className={cx('mt-space-2xs text-title-md font-bold tabular-nums', totals.saldoVencidoTotal > 0 ? 'text-error' : 'text-on-surface')}>
+              {formatStatementMoney(totals.saldoVencidoTotal, currency)}
             </p>
             <p className="text-label-sm normal-case text-on-surface-variant">
-              {totals.vencidos} documento{totals.vencidos === 1 ? '' : 's'} vencido{totals.vencidos === 1 ? '' : 's'}
+              {totals.vencidos} doc. CxC vencido{totals.vencidos === 1 ? '' : 's'} ·{' '}
+              {formatStatementMoney(totals.notasVencidas, currency)} en notas
             </p>
           </div>
 
@@ -213,10 +240,13 @@ export function CustomerStatementPanel({
               <span className="font-semibold uppercase tracking-wider text-label-sm text-outline">Documentos</span>
               <ListChecks aria-hidden className="size-4 text-primary-container" />
             </div>
-            <p className="mt-space-2xs text-title-md font-bold tabular-nums text-primary">{totals.documentos}</p>
+            <p className="mt-space-2xs text-title-md font-bold tabular-nums text-primary">{totals.documentosTotal}</p>
             <p className="flex items-center gap-space-2xs text-label-sm normal-case text-on-surface-variant">
               <CalendarClock aria-hidden className="size-3.5" />
               {totals.proximoVencimiento ? `Próximo: ${formatStatementDate(totals.proximoVencimiento)}` : 'Sin vencimientos próximos'}
+            </p>
+            <p className="text-label-sm normal-case text-on-surface-variant">
+              {totals.documentos} en CxC · {totals.notasCount} nota{totals.notasCount === 1 ? '' : 's'} sin facturar
             </p>
           </div>
 
@@ -296,6 +326,25 @@ export function CustomerStatementPanel({
               className="w-full sm:w-52"
             />
           </div>
+
+          <div className="flex items-center gap-space-2xs rounded-pill border border-outline-variant/40 p-0.5">
+            {(['todo', 'cxc', 'notas'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setOrigen(value)}
+                aria-pressed={origen === value}
+                className={cx(
+                  'h-7 rounded-pill px-space-sm text-label-sm font-semibold transition-colors',
+                  origen === value
+                    ? 'bg-primary-container text-on-primary'
+                    : 'text-on-surface-variant hover:bg-surface-container-low',
+                )}
+              >
+                {value === 'todo' ? 'Todo' : value === 'cxc' ? 'CxC' : `Notas${totals ? ` (${totals.notasCount})` : ''}`}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex items-center gap-space-xs sm:justify-end">
@@ -349,9 +398,25 @@ export function CustomerStatementPanel({
         <>
           <p className="text-label-sm normal-case text-on-surface-variant">
             {incluirSaldados ? 'Incluye documentos saldados.' : 'Solo documentos con saldo pendiente.'}{' '}
-            Los adelantos y notas de crédito se muestran en negativo y se descuentan del saldo cliente. Ordena por
-            «Días Venc.» para priorizar cobranza.
+            Las notas de entrega sin facturar (<span className="font-semibold">N/E</span>) se suman a la cuenta porque
+            se convertirán en facturas. Los adelantos y notas de crédito se muestran en negativo y se descuentan del
+            saldo cliente. Ordena por «Días Venc.» para priorizar cobranza.
           </p>
+
+          {data && !data.notasDisponibles && (
+            <p role="alert" className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
+              <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+              No se pudieron leer las notas de entrega pendientes en Profit: el saldo muestra solo la cartera
+              facturada (CxC).
+            </p>
+          )}
+
+          {data?.notasTruncadas && (
+            <p className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
+              <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+              Se muestran las notas más recientes; hay más de 500 notas pendientes para este cliente.
+            </p>
+          )}
 
           {data?.truncated && (
             <p className="flex items-start gap-space-xs rounded-xl border border-warning/40 bg-warning/10 p-space-sm text-label-md text-on-surface">
@@ -364,19 +429,27 @@ export function CustomerStatementPanel({
           <div className="overflow-hidden rounded-xl border border-outline-variant/35 bg-surface-container-lowest">
             <DataTable
               columns={columns}
-              rows={rows}
+              rows={visibleRows}
               rowKey={(row) => `${row.tipoDoc}-${row.nroDoc}`}
               loading={isPending}
               defaultSortKey="fecha"
               maxHeightClass="md:max-h-[min(46vh,520px)]"
               empty={
                 <EmptyState
-                  icon={incluirSaldados ? Inbox : CheckCircle2}
-                  title={incluirSaldados ? 'Sin documentos en el historial' : 'Sin documentos pendientes'}
+                  icon={origen === 'notas' ? CheckCircle2 : incluirSaldados ? Inbox : CheckCircle2}
+                  title={
+                    origen === 'notas'
+                      ? 'Sin notas pendientes'
+                      : incluirSaldados
+                        ? 'Sin documentos en el historial'
+                        : 'Sin documentos pendientes'
+                  }
                   description={
-                    incluirSaldados
-                      ? 'Este cliente no tiene documentos registrados en Profit.'
-                      : 'Este cliente no tiene deudas abiertas en Profit. Si esperas ver un documento saldado, desactiva «Documentos pendientes».'
+                    origen === 'notas'
+                      ? 'Este cliente no tiene notas de entrega sin facturar en Profit. Todas sus notas ya pasaron a factura.'
+                      : incluirSaldados
+                        ? 'Este cliente no tiene documentos registrados en Profit.'
+                        : 'Este cliente no tiene deudas abiertas en Profit. Si esperas ver un documento saldado, desactiva «Documentos pendientes».'
                   }
                 />
               }
@@ -385,7 +458,7 @@ export function CustomerStatementPanel({
 
           <p className="text-label-sm normal-case text-on-surface-variant">
             {data
-              ? `${totals?.documentos ?? 0} documento(s) · ${totals?.vencidos ?? 0} vencido(s) · ${statementUpdatedAt(data.asOf)}`
+              ? `${totals?.documentosTotal ?? 0} documento(s) · ${totals?.vencidos ?? 0} vencido(s) · ${statementUpdatedAt(data.asOf)}`
               : 'Consultando cartera…'}
           </p>
         </>

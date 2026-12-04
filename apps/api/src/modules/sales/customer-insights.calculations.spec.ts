@@ -72,6 +72,8 @@ function baseInput() {
     billingPartial: false,
     account: {
       saldo: 1000,
+      saldoNotas: 0,
+      saldoTotal: 1000,
       saldoVencido: 500,
       credito: 0,
       limiteCredito: 2000,

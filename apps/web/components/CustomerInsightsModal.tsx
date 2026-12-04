@@ -610,8 +610,8 @@ function CadenceCreditRow({
   const account = data.account;
   const payments = data.payments;
   const creditAvailable =
-    account && account.limiteCredito !== null ? account.limiteCredito - account.saldo : null;
-  const usado = account?.saldo ?? 0;
+    account && account.limiteCredito !== null ? account.limiteCredito - account.saldoTotal : null;
+  const usado = account?.saldoTotal ?? 0;
   const usagePct =
     account && account.limiteCredito !== null && account.limiteCredito > 0
       ? Math.max(0, (usado / account.limiteCredito) * 100)
@@ -747,6 +747,11 @@ function CadenceCreditRow({
                   </strong>
                 </span>
               </div>
+              {account.saldoNotas !== 0 && (
+                <p className="mt-space-2xs text-label-sm normal-case text-on-surface-variant">
+                  Incluye {formatInsightMoney(account.saldoNotas, data.currency)} en notas de entrega sin facturar.
+                </p>
+              )}
             </div>
 
             {/* Riesgo y ritmo de pago: lectura secundaria, separada por hairline. */}

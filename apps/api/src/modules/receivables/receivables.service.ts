@@ -5,6 +5,7 @@ import {
   ReceivablesResponse,
 } from '@nexo/contracts';
 import { ProfitAdapter, PROFIT_ADAPTER } from '../sync/profit.adapter';
+import { noteDueDate, pendingNoteFilter } from '../../common/profit/pending-notes';
 import {
   aggregate,
   documentsForOutput,
@@ -38,6 +39,10 @@ const QUERY_LIMIT = MAX_DOCUMENTS + 1;
 const COLLECTED_MAX_DOCUMENTS = 15000;
 const COLLECTED_QUERY_LIMIT = COLLECTED_MAX_DOCUMENTS + 1;
 const CACHE_TTL_MS = 60_000;
+// Notas de entrega pendientes de facturar. Son pocas (hoy ~1.000 en total),
+// pero el tope de seguridad evita una consulta sin límite si Profit cambia.
+const MAX_PENDING_NOTES = 20_000;
+const PENDING_NOTES_QUERY_LIMIT = MAX_PENDING_NOTES + 1;
 
 const PROFIT_RECEIVABLES_DOCS_SQL = `
 SELECT TOP (${QUERY_LIMIT}) /* nexo:receivables_docs */
@@ -74,6 +79,46 @@ LEFT JOIN dbo.segmento AS s ON s.co_seg = c.co_seg
 WHERE cc.anulado = 0
   AND cc.saldo > 0
 ORDER BY cc.fec_emis DESC, cc.co_cli, cc.tipo_doc, cc.nro_doc
+`;
+
+// Notas de entrega pendientes de facturar (`not_ent.status = '0'`). Se suman
+// a la cartera con tipo `N/E` porque se convertirán en facturas; su
+// vencimiento se calcula con los días de crédito del cliente porque Profit
+// deja `not_ent.fec_venc` igual a la emisión.
+const PROFIT_RECEIVABLES_PENDING_NOTES_SQL = `
+SELECT TOP (${PENDING_NOTES_QUERY_LIMIT}) /* nexo:receivables_pending_notes */
+  RTRIM(n.co_cli) AS co_cli,
+  RTRIM(ISNULL(c.cli_des, '')) AS cli_des,
+  RTRIM(ISNULL(n.co_ven, '')) AS co_ven,
+  RTRIM(ISNULL(v.ven_des, '')) AS ven_des,
+  RTRIM(ISNULL(c.co_ven, '')) AS co_ven_cartera,
+  RTRIM(ISNULL(vc.ven_des, '')) AS ven_des_cartera,
+  'N/E' AS tipo_doc,
+  n.fact_num AS nro_doc,
+  n.fec_emis,
+  ${noteDueDate('n', 'c')} AS fec_venc,
+  DATEDIFF(DAY, ${noteDueDate('n', 'c')}, CAST(GETDATE() AS date)) AS dias_venc,
+  n.tot_neto AS monto_net,
+  n.tot_neto AS saldo,
+  n.tasa,
+  RTRIM(ISNULL(c.tipo, '')) AS tipo_cli,
+  RTRIM(ISNULL(tc.des_tipo, '')) AS tipo_des,
+  RTRIM(ISNULL(c.co_zon, '')) AS co_zon,
+  RTRIM(ISNULL(z.zon_des, '')) AS zona_des,
+  RTRIM(ISNULL(c.co_seg, '')) AS co_seg,
+  RTRIM(ISNULL(s.seg_des, '')) AS seg_des,
+  c.mont_cre,
+  c.plaz_pag,
+  SYSUTCDATETIME() AS as_of
+FROM dbo.not_ent AS n
+INNER JOIN dbo.clientes AS c ON c.co_cli = n.co_cli
+LEFT JOIN dbo.vendedor AS v ON v.co_ven = n.co_ven
+LEFT JOIN dbo.vendedor AS vc ON vc.co_ven = c.co_ven
+LEFT JOIN dbo.tipo_cli AS tc ON tc.tip_cli = c.tipo
+LEFT JOIN dbo.zona AS z ON z.co_zon = c.co_zon
+LEFT JOIN dbo.segmento AS s ON s.co_seg = c.co_seg
+WHERE ${pendingNoteFilter('n')}
+ORDER BY n.fec_emis DESC, n.fact_num DESC
 `;
 
 // Último abono y cobranza por cliente en dos ventanas: 90 días y 12 meses.
@@ -238,6 +283,9 @@ interface Snapshot {
   paymentAging: Record<string, unknown>[] | null;
   asOf: string;
   truncated: boolean;
+  notesAvailable: boolean;
+  notesCount: number;
+  notesTruncated: boolean;
   loadedAt: number;
 }
 
@@ -326,6 +374,11 @@ export class ReceivablesService {
         sinTasa: result.totals.sinTasa,
         sinVencimiento: result.totals.sinVencimiento,
         truncado: isCollectedView ? snapshot.collectedTruncated : snapshot.truncated,
+        notasIncluidas: !isCollectedView && snapshot.notesAvailable,
+        notasDocumentos: isCollectedView
+          ? 0
+          : filtered.filter((doc) => doc.tipoDoc === 'N/E').length,
+        notasTruncadas: snapshot.notesTruncated,
       },
       clientes: result.clientes,
       documentos,
@@ -376,6 +429,27 @@ export class ReceivablesService {
       );
     }
 
+    // Notas de entrega pendientes de facturar: se suman a la cartera como
+    // deuda (`N/E`). Si la consulta falla, la CxC sigue siendo válida y la UI
+    // avisa que las notas no están incluidas.
+    let rawNotes: Record<string, unknown>[] = [];
+    let notesAvailable = true;
+    try {
+      rawNotes = await this.profit.selectQuery(
+        PROFIT_RECEIVABLES_PENDING_NOTES_SQL,
+        PENDING_NOTES_QUERY_LIMIT,
+      );
+    } catch (error) {
+      notesAvailable = false;
+      this.logger.warn(
+        `No se pudieron leer las notas pendientes de facturar en Profit: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const notesTruncated = rawNotes.length > MAX_PENDING_NOTES;
+    const noteRows = notesTruncated ? rawNotes.slice(0, MAX_PENDING_NOTES) : rawNotes;
+
     let rawPaymentAging: Record<string, unknown>[] | null = null;
     try {
       rawPaymentAging = await this.profit.selectQuery(
@@ -405,12 +479,12 @@ export class ReceivablesService {
       );
     }
 
-    const docs = rawDocs.map((row) => mapRawDoc(row));
+    const docs = [...rawDocs.map((row) => mapRawDoc(row)), ...noteRows.map((row) => mapRawDoc(row))];
     const collectedDocs = rawCollectedDocs.map((row) => mapRawDoc(row));
     const truncated = rawDocs.length > MAX_DOCUMENTS;
     const collectedTruncated = rawCollectedDocs.length > COLLECTED_MAX_DOCUMENTS;
     const asOf =
-      isoDate(rawDocs[0]?.as_of) ?? new Date().toISOString();
+      isoDate(rawDocs[0]?.as_of ?? rawNotes[0]?.as_of) ?? new Date().toISOString();
 
     return {
       docs,
@@ -420,6 +494,9 @@ export class ReceivablesService {
       paymentAging: rawPaymentAging,
       asOf,
       truncated,
+      notesAvailable,
+      notesCount: noteRows.length,
+      notesTruncated,
       loadedAt: Date.now(),
     };
   }

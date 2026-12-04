@@ -77,6 +77,7 @@ export function statementDocTone(
   row: Pick<CustomerStatementRow, 'tipoDoc' | 'esCredito'>,
 ): StatementTone {
   if (row.esCredito) return 'success';
+  if (row.tipoDoc === 'N/E') return 'warning';
   if (row.tipoDoc === 'FACT') return 'primary';
   return 'muted';
 }

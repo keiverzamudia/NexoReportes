@@ -80,6 +80,43 @@ const LIMITES_CREDITO: Record<string, number> = {
 // Días de crédito de desarrollo (`dbo.clientes.plaz_pag`).
 const FIXTURE_PLAZO_PAGO = 15;
 
+// Notas de entrega pendientes de facturar (equivalente a `not_ent.status='0'`).
+// `fec_venc` ya viene resuelta como emisión + plazo del cliente porque Profit
+// deja el vencimiento de la nota igual a la emisión.
+const FIXTURE_STATEMENT_NOTES: Array<{
+  co_cli: string;
+  fact_num: number;
+  fec_emis: string;
+  fec_venc: string;
+  dias_venc: number;
+  monto_us: number;
+}> = [
+  {
+    co_cli: '153064128',
+    fact_num: 14073,
+    fec_emis: '2026-10-01T00:00:00.000Z',
+    fec_venc: '2026-10-16T00:00:00.000Z',
+    dias_venc: 6,
+    monto_us: 1500,
+  },
+  {
+    co_cli: '153064128',
+    fact_num: 14074,
+    fec_emis: '2026-10-18T00:00:00.000Z',
+    fec_venc: '2026-11-02T00:00:00.000Z',
+    dias_venc: -11,
+    monto_us: 3000,
+  },
+  {
+    co_cli: '505835220',
+    fact_num: 14100,
+    fec_emis: '2026-10-05T00:00:00.000Z',
+    fec_venc: '2026-10-20T00:00:00.000Z',
+    dias_venc: 2,
+    monto_us: 900,
+  },
+];
+
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -141,6 +178,66 @@ function statementSummaries(params: Record<string, unknown> = {}, limit = 1000):
       as_of: FIXTURE_STATEMENT_AS_OF,
     };
   });
+}
+
+// Notas pendientes del estado de cuenta de desarrollo.
+function statementNotes(params: Record<string, unknown> = {}, limit = 1000): Record<string, unknown>[] {
+  const code = String(params.co_cli ?? '').trim().toUpperCase();
+  const currency = String(params.moneda ?? 'USD').toUpperCase() === 'BS' ? 'BS' : 'USD';
+  const factor = currency === 'BS' ? FIXTURE_BS_RATE : 1;
+  return FIXTURE_STATEMENT_NOTES.filter((row) => row.co_cli.toUpperCase() === code)
+    .sort((a, b) => b.fec_emis.localeCompare(a.fec_emis) || b.fact_num - a.fact_num)
+    .slice(0, limit)
+    .map((row) => ({
+      co_cli: row.co_cli,
+      fact_num: row.fact_num,
+      fec_emis: row.fec_emis,
+      fec_venc: row.fec_venc,
+      dias_venc: row.dias_venc,
+      monto: round2(row.monto_us * factor),
+      as_of: FIXTURE_STATEMENT_AS_OF,
+    }));
+}
+
+// Cabecera de `dbo.clientes`: nombre y límite aunque no haya documentos.
+function statementClient(params: Record<string, unknown> = {}, limit = 1): Record<string, unknown>[] {
+  const code = String(params.co_cli ?? '').trim().toUpperCase();
+  const doc = DOCUMENTOS_PENDIENTES.find((row) => row.co_cli.toUpperCase() === code);
+  return [
+    {
+      co_cli: code,
+      cli_des: doc?.cli_des ?? code,
+      limite_credito: LIMITES_CREDITO[code] ?? null,
+      plazo_pago: FIXTURE_PLAZO_PAGO,
+      as_of: FIXTURE_STATEMENT_AS_OF,
+    },
+  ].slice(0, limit);
+}
+
+// Agregado de notas por cliente para la cartera de Pedidos.
+function statementSummaryNotes(
+  params: Record<string, unknown> = {},
+  limit = 1000,
+): Record<string, unknown>[] {
+  const codes = Object.keys(params)
+    .filter((key) => key.startsWith('n_co_cli_'))
+    .map((key) => String(params[key] ?? '').trim().toUpperCase())
+    .filter(Boolean);
+  const currency = String(params.moneda ?? 'USD').toUpperCase() === 'BS' ? 'BS' : 'USD';
+  const factor = currency === 'BS' ? FIXTURE_BS_RATE : 1;
+
+  return [...new Set(codes)]
+    .map((code) => {
+      const notes = FIXTURE_STATEMENT_NOTES.filter((row) => row.co_cli.toUpperCase() === code);
+      return {
+        co_cli: code,
+        notas: notes.length,
+        monto: round2(notes.reduce((acc, row) => acc + row.monto_us * factor, 0)),
+        as_of: FIXTURE_STATEMENT_AS_OF,
+      };
+    })
+    .filter((row) => row.notas > 0)
+    .slice(0, limit);
 }
 
 // ============================================================
@@ -276,6 +373,14 @@ const FIXTURE_RECEIVABLES_DOCS: Record<string, unknown>[] = [
   receivableDoc({ ...RECEIVABLE_9002, tipo_doc: 'FACT', nro_doc: 50003301, dias: 0, usd: 5 }),
   receivableDoc({ ...RECEIVABLE_9002, tipo_doc: 'FACT', nro_doc: 50003302, dias: -15, usd: 7 }),
   receivableDoc({ ...RECEIVABLE_9002, tipo_doc: 'ADEL', nro_doc: 60004, dias: 4, usd: 3 }),
+];
+
+// Notas de entrega pendientes de facturar: entran a la cartera como `N/E`.
+// Una vencida y una por vencer para ejercitar los tramos y el saldo.
+const FIXTURE_RECEIVABLES_PENDING_NOTES: Record<string, unknown>[] = [
+  receivableDoc({ ...RECEIVABLE_153, tipo_doc: 'N/E', nro_doc: 14073, dias: 12, usd: 12 }),
+  receivableDoc({ ...RECEIVABLE_153, tipo_doc: 'N/E', nro_doc: 14074, dias: -10, usd: 18 }),
+  receivableDoc({ ...RECEIVABLE_505, tipo_doc: 'N/E', nro_doc: 14100, dias: 20, usd: 9 }),
 ];
 
 const FIXTURE_RECEIVABLES_PAYMENTS: Record<string, unknown>[] = [
@@ -1898,9 +2003,15 @@ export class FixturesProfitAdapter implements ProfitAdapter {
       // agregado mensual por artículo.
       return lower.includes('as fecha') ? salesDaily(params, limit) : salesMonthly(params, limit);
     }
+    if (lower.includes('nexo:statement_notes')) return statementNotes(params, limit);
+    if (lower.includes('nexo:statement_client')) return statementClient(params, limit);
+    if (lower.includes('cartera_notas')) return statementSummaryNotes(params, limit);
     if (lower.includes('cartera_resumen')) return statementSummaries(params, limit);
     // Cuentas por cobrar: se detecta por el marcador y va antes del bloque
     // genérico de `docum_cc` (la consulta también menciona esa tabla).
+    if (lower.includes('nexo:receivables_pending_notes')) {
+      return FIXTURE_RECEIVABLES_PENDING_NOTES.slice(0, limit);
+    }
     if (lower.includes('nexo:receivables_docs')) return FIXTURE_RECEIVABLES_DOCS.slice(0, limit);
     if (lower.includes('nexo:receivables_collected_docs')) {
       return FIXTURE_RECEIVABLES_COLLECTED_DOCS.slice(0, limit);

@@ -2807,21 +2807,30 @@ function PortfolioBalance({ summary, loading }: { summary?: CustomerStatementSum
     );
   }
 
-  const saldoTone = summary.saldo > 0 ? 'text-error' : summary.saldo < 0 ? 'text-secondary' : 'text-outline';
+  const saldoTone = summary.saldoTotal > 0 ? 'text-error' : summary.saldoTotal < 0 ? 'text-secondary' : 'text-outline';
   const saldoHint =
-    summary.saldo > 0 ? 'Saldo pendiente de cobro' : summary.saldo < 0 ? 'Saldo a favor' : 'Cliente al día';
+    summary.saldoTotal > 0 ? 'Saldo pendiente de cobro' : summary.saldoTotal < 0 ? 'Saldo a favor' : 'Cliente al día';
+  const notasHint =
+    summary.saldoNotas !== 0
+      ? `Incluye ${formatStatementMoney(summary.saldoNotas, 'USD')} en ${summary.notasDocumentos} nota(s) de entrega sin facturar`
+      : 'Sin notas de entrega pendientes';
   const vencidoHint = summary.saldoVencido > 0 ? 'Saldo vencido' : 'Sin documentos vencidos';
   const limiteHint = summary.limiteCredito === null ? 'Sin límite en Profit' : 'Límite de crédito (mont_cre)';
 
   return (
     <div
       className="ml-7 mt-0.5 flex flex-wrap items-center gap-x-space-xs gap-y-0.5 text-label-sm leading-tight"
-      title={`${saldoHint} · ${vencidoHint} · ${limiteHint}`}
+      title={`${saldoHint} · ${notasHint} · ${vencidoHint} · ${limiteHint}`}
     >
       <span className="uppercase tracking-wider text-outline">Saldo</span>
       <span className={`whitespace-nowrap font-bold tabular-nums ${saldoTone}`}>
-        {formatStatementMoney(summary.saldo, 'USD')}
+        {formatStatementMoney(summary.saldoTotal, 'USD')}
       </span>
+      {summary.saldoNotas !== 0 && (
+        <span className="whitespace-nowrap text-label-sm text-warning" title={notasHint}>
+          + N/E {formatStatementMoney(summary.saldoNotas, 'USD')}
+        </span>
+      )}
       <span aria-hidden className="text-outline">·</span>
       <span className="uppercase tracking-wider text-outline">Venc.</span>
       <span

@@ -736,6 +736,10 @@ export type CustomerStatementQuery = z.infer<typeof zCustomerStatementQuery>;
 
 export const zCustomerStatementRow = z.object({
   tipoDoc: z.string(),
+  // Origen del documento: cartera facturada (`cxc`) o nota de entrega todavía
+  // sin facturar (`nota`). Las notas se suman a la cuenta porque se facturarán
+  // después; en la tabla se distinguen con el tipo `N/E`.
+  origen: z.enum(['cxc', 'nota']),
   nroDoc: z.number().int(),
   fechaEmision: z.string().nullable(),
   fechaVencimiento: z.string().nullable(),
@@ -750,7 +754,7 @@ export const zCustomerStatementRow = z.object({
 export type CustomerStatementRow = z.infer<typeof zCustomerStatementRow>;
 
 export const zCustomerStatementTotals = z.object({
-  // Neto de los documentos listados (créditos restados).
+  // Neto de los documentos de CxC listados (créditos restados).
   saldo: z.number(),
   // Solo documentos con saldo positivo y días vencidos > 0.
   saldoVencido: z.number(),
@@ -759,6 +763,15 @@ export const zCustomerStatementTotals = z.object({
   documentos: z.number().int(),
   vencidos: z.number().int(),
   proximoVencimiento: z.string().nullable(),
+  // Notas de entrega pendientes de facturar (`not_ent.status = '0'`), en la
+  // moneda del estado de cuenta. Se suman porque se convertirán en facturas.
+  notasPendientes: z.number(),
+  notasVencidas: z.number(),
+  notasCount: z.number().int(),
+  // Cuenta real = CxC + notas pendientes.
+  saldoTotal: z.number(),
+  saldoVencidoTotal: z.number(),
+  documentosTotal: z.number().int(),
 });
 export type CustomerStatementTotals = z.infer<typeof zCustomerStatementTotals>;
 
@@ -787,6 +800,10 @@ export const zCustomerStatement = z.object({
   incluyeSaldados: z.boolean(),
   // true si se alcanzó el tope de documentos y la lista viene recortada.
   truncated: z.boolean(),
+  // false si Profit no pudo leer las notas; la cartera sigue siendo válida.
+  notasDisponibles: z.boolean(),
+  // true si las notas pendientes superaron el tope de lectura.
+  notasTruncadas: z.boolean(),
   source: zCustomerStatementSource,
 });
 export type CustomerStatement = z.infer<typeof zCustomerStatement>;
@@ -804,8 +821,12 @@ export type CustomerStatementSummaryQuery = z.infer<typeof zCustomerStatementSum
 export const zCustomerStatementSummary = z.object({
   code: z.string(),
   name: z.string(),
-  // Neto con signo: negativo = saldo a favor, positivo = deuda.
+  // Neto con signo de CxC: negativo = saldo a favor, positivo = deuda.
   saldo: z.number(),
+  // Notas de entrega pendientes de facturar, en la moneda del resumen.
+  saldoNotas: z.number(),
+  // Cuenta real = saldo (CxC) + saldoNotas.
+  saldoTotal: z.number(),
   // Solo documentos con saldo positivo y días vencidos > 0.
   saldoVencido: z.number(),
   // Valor absoluto de los créditos listados.
@@ -815,6 +836,7 @@ export const zCustomerStatementSummary = z.object({
   // `dbo.clientes.plaz_pag` (días de crédito). null = sin dato en Profit.
   plazoPago: z.number().int().nullable(),
   documentos: z.number().int(),
+  notasDocumentos: z.number().int(),
   vencidos: z.number().int(),
 });
 export type CustomerStatementSummary = z.infer<typeof zCustomerStatementSummary>;
@@ -823,6 +845,8 @@ export const zCustomerStatementSummaryResponse = z.object({
   items: z.array(zCustomerStatementSummary),
   asOf: z.string(),
   moneda: zCustomerStatementCurrency,
+  // false si Profit no pudo leer las notas pendientes; la CxC sigue válida.
+  notasDisponibles: z.boolean(),
   source: zCustomerStatementSource,
 });
 export type CustomerStatementSummaryResponse = z.infer<typeof zCustomerStatementSummaryResponse>;
@@ -1007,6 +1031,9 @@ export const zReceivablesTotals = z.object({
   montoSinPago30: z.number(),
   sinTasa: z.number().int(),
   sinVencimiento: z.number().int(),
+  // Parte de la cartera que son notas de entrega sin facturar (`N/E`).
+  notas: z.number(),
+  notasDocumentos: z.number().int(),
 });
 export type ReceivablesTotals = z.infer<typeof zReceivablesTotals>;
 
@@ -1100,6 +1127,10 @@ export const zReceivablesQuality = z.object({
   sinTasa: z.number().int(),
   sinVencimiento: z.number().int(),
   truncado: z.boolean(),
+  // Notas de entrega pendientes de facturar incluidas en la cartera.
+  notasIncluidas: z.boolean(),
+  notasDocumentos: z.number().int(),
+  notasTruncadas: z.boolean(),
 });
 export type ReceivablesQuality = z.infer<typeof zReceivablesQuality>;
 
@@ -1233,7 +1264,12 @@ export const zCustomerInsightCadence = z.object({
 export type CustomerInsightCadence = z.infer<typeof zCustomerInsightCadence>;
 
 export const zCustomerInsightAccount = z.object({
+  // CxC de Profit (documentos facturados).
   saldo: z.number(),
+  // Notas de entrega pendientes de facturar.
+  saldoNotas: z.number(),
+  // Cuenta real = saldo + saldoNotas.
+  saldoTotal: z.number(),
   saldoVencido: z.number(),
   credito: z.number(),
   limiteCredito: z.number().nullable(),
