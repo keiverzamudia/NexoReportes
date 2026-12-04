@@ -13,6 +13,7 @@ import Link from 'next/link';
 import type { LucideIcon } from 'lucide-react';
 import { LayoutGrid, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { InstallAppButton, useInstallAvailable } from './install-app-button';
 import { cx } from './ui';
 
 export interface MobileTabLink {
@@ -29,6 +30,7 @@ function isActivePath(pathname: string, href: string): boolean {
 
 export function MobileTabBar({ links, pathname }: { links: MobileTabLink[]; pathname: string }) {
   const [open, setOpen] = useState(false);
+  const installAvailable = useInstallAvailable();
 
   useEffect(() => {
     if (!open) return;
@@ -44,8 +46,9 @@ export function MobileTabBar({ links, pathname }: { links: MobileTabLink[]; path
     };
   }, [open]);
 
-  const hasMore = links.length > MAX_TABS + 1;
-  const tabs = hasMore ? links.slice(0, MAX_TABS) : links;
+  const capped = links.length > MAX_TABS + 1;
+  const showMore = capped || installAvailable;
+  const tabs = capped ? links.slice(0, MAX_TABS) : links;
   const overflowActive =
     links.some((link) => isActivePath(pathname, link.href)) && !tabs.some((link) => isActivePath(pathname, link.href));
 
@@ -76,7 +79,7 @@ export function MobileTabBar({ links, pathname }: { links: MobileTabLink[]; path
               </li>
             );
           })}
-          {hasMore && (
+          {showMore && (
             <li className="min-w-0 flex-1">
               <button
                 type="button"
@@ -126,6 +129,7 @@ export function MobileTabBar({ links, pathname }: { links: MobileTabLink[]; path
                 <X aria-hidden className="size-4" />
               </button>
             </div>
+            <InstallAppButton />
             <div className="grid grid-cols-3 gap-space-sm">
               {links.map(({ href, label, icon: Icon }) => {
                 const active = isActivePath(pathname, href);

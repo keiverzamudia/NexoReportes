@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Anton, Asap } from 'next/font/google';
+import Script from 'next/script';
 import './globals.css';
 import { NavigationProgress } from '../components/NavigationProgress';
 import { Providers } from './providers';
@@ -55,6 +56,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="es" className={`${asap.variable} ${anton.variable}`}>
       <body>
+        <Script id="nexo-install-capture" strategy="beforeInteractive">
+          {`window.__nexoInstallPrompt=null;window.addEventListener('beforeinstallprompt',function(event){event.preventDefault();window.__nexoInstallPrompt=event;window.dispatchEvent(new Event('nexo-install-available'));});`}
+        </Script>
         <Providers>{children}</Providers>
         <NavigationProgress />
       </body>
